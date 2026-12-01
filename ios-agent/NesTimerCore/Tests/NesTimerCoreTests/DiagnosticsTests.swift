@@ -90,3 +90,37 @@ extension DiagnosticsTests {
         XCTAssertTrue(r.api.diags.compactMap { $0 }.contains { $0.contains("late evening") })
     }
 }
+
+/// The parent changes what counts (e.g. from all apps to Entertainment + Games).
+final class CountedSelectionTests: XCTestCase {
+    func testChangingWhatCountsReArmsUnderNewNamesAndKeepsTodaysCount() async {
+        let r = Rig()
+        r.api.policy = Fx.policy(limit: 60, used: 0, deviceUsed: 0)
+        _ = await r.engine.onForeground()
+        await r.use(10)
+        let before = Set(r.scheduler.events.map(\.armName))
+        let arms = r.scheduler.armCount
+
+        r.clock.advance(60)
+        let d = await r.engine.countedSelectionChanged(summary: "3 categories, 0 apps, 0 sites")
+
+        XCTAssertEqual(r.scheduler.armCount, arms + 1, "iOS must get the new selection now")
+        XCTAssertTrue(Set(r.scheduler.events.map(\.armName)).isDisjoint(with: before),
+                      "new names, or the scheduler skips it as already armed")
+        XCTAssertEqual(r.store.state.observedMinutes, 10)
+        XCTAssertEqual(d.isShielded, false)
+        XCTAssertTrue(r.store.state.diagLines?.contains { $0.contains("counted changed: 3 categories") } ?? false
+                      || r.api.diags.compactMap { $0 }.contains { $0.contains("counted changed: 3 categories") })
+    }
+
+    func testChangingWhatCountsReArmsEvenPastTheRestartLimit() async {
+        let r = Rig()
+        r.api.policy = Fx.policy(limit: 60, used: 0, deviceUsed: 0)
+        _ = await r.engine.onForeground()
+        r.store.update { s in s.recentArms = Array(repeating: r.clock.now, count: SyncEngine.armStormLimit) }
+        let arms = r.scheduler.armCount
+        r.clock.advance(1)
+        _ = await r.engine.countedSelectionChanged(summary: "x")
+        XCTAssertEqual(r.scheduler.armCount, arms + 1)
+    }
+}
