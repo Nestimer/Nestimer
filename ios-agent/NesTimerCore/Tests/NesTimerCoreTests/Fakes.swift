@@ -8,6 +8,8 @@ final class FakeAPI: AgentAPI, @unchecked Sendable {
     var configFails = false
     var reportFailures: Set<Double> = []
     var reports: [(Double, Bool)] = []   // (minutes, succeeded)
+    var diags: [String?] = []            // diag sent with each report
+    var reportsAlwaysFail = false
     var verifyResult: Bool? = true       // nil → network error
     var serverTime: Date?
     var fetchedDates: [String] = []
@@ -19,7 +21,11 @@ final class FakeAPI: AgentAPI, @unchecked Sendable {
         return ConfigResponse(policy: p, serverTime: serverTime)
     }
     func reportUsage(date: String, totalMinutes: Double) async throws {
-        let fail = reportFailures.contains(totalMinutes)
+        try await reportUsage(date: date, totalMinutes: totalMinutes, diag: nil)
+    }
+    func reportUsage(date: String, totalMinutes: Double, diag: String?) async throws {
+        diags.append(diag)
+        let fail = reportsAlwaysFail || reportFailures.contains(totalMinutes)
         reports.append((totalMinutes, !fail))
         if fail { throw Offline() }
     }

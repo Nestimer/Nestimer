@@ -105,6 +105,9 @@ async def init_db():
         await _add_column_if_missing(conn, "activities", "child_id", "TEXT", act_cols)
         await _add_column_if_missing(conn, "activities", "device_ids", "TEXT", act_cols)
 
+        rep_cols = await _get_columns(conn, "usage_reports")
+        await _add_column_if_missing(conn, "usage_reports", "diag", "TEXT", rep_cols)
+
         # Existing rows predate `platform`; they are all Macs.
         await conn.execute(text("UPDATE devices SET platform = 'macos' WHERE platform IS NULL"))
 

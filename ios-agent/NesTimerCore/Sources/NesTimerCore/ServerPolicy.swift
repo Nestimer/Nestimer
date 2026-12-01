@@ -145,11 +145,17 @@ public struct ServerPolicy: Codable, Equatable, Sendable {
 public struct UsageReport: Codable, Equatable, Sendable {
     public let date: String
     public let totalMinutes: Double
+    /// What the engine saw since the last report (events, armings, decisions), for the
+    /// server's usage journal.
+    public let diag: String?
 
-    public init(date: String, totalMinutes: Double) { self.date = date; self.totalMinutes = totalMinutes }
+    public init(date: String, totalMinutes: Double, diag: String? = nil) {
+        self.date = date; self.totalMinutes = totalMinutes; self.diag = diag
+    }
 
     enum CodingKeys: String, CodingKey {
         case date
         case totalMinutes = "total_minutes"
+        case diag
     }
 }

@@ -13,10 +13,18 @@ public struct ConfigResponse: Sendable {
 public protocol AgentAPI: Sendable {
     func fetchConfig(localDate: String) async throws -> ConfigResponse
     func reportUsage(date: String, totalMinutes: Double) async throws
+    /// The same, with diagnostic lines for the server's usage journal.
+    func reportUsage(date: String, totalMinutes: Double, diag: String?) async throws
     /// Returns false for any server answer that isn't "valid" (including 429).
     /// Throws only when the server can't be reached; only then may the engine fall back
     /// to the Keychain secret.
     func verifyTOTP(code: String) async throws -> Bool
+}
+
+public extension AgentAPI {
+    func reportUsage(date: String, totalMinutes: Double, diag: String?) async throws {
+        try await reportUsage(date: date, totalMinutes: totalMinutes)
+    }
 }
 
 public protocol StateStore: Sendable {
@@ -112,6 +120,10 @@ public struct AgentState: Codable, Equatable, Sendable {
     public var armEpoch: Int?
     /// When the last few armings happened, to stop a restart loop.
     public var recentArms: [Date]?
+    /// Diagnostic lines not yet sent to the server (bounded, oldest dropped).
+    public var diagLines: [String]?
+    /// The last decision logged to `diagLines` (Self.describe), to log only changes.
+    public var lastDecision: String?
     public var secondsSinceObservation: TimeInterval = 0
     public var pausedSecondsSinceObservation: TimeInterval = 0
 

@@ -55,7 +55,12 @@ struct AgentClient: AgentAPI {
     }
 
     func reportUsage(date: String, totalMinutes: Double) async throws {
-        let body = try JSONEncoder().encode(UsageReport(date: date, totalMinutes: totalMinutes))
+        try await reportUsage(date: date, totalMinutes: totalMinutes, diag: nil)
+    }
+
+    func reportUsage(date: String, totalMinutes: Double, diag: String?) async throws {
+        if let diag { DebugLog.write("diag →\n\(diag)") }
+        let body = try JSONEncoder().encode(UsageReport(date: date, totalMinutes: totalMinutes, diag: diag))
         let (_, resp) = try await timed("usage") { try await Self.session.data(for: request("/api/v1/agent/usage", method: "POST", body: body)) }
         guard (resp as? HTTPURLResponse)?.statusCode == 200 else { throw Unreachable() }
     }
