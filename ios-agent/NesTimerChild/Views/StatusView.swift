@@ -1,3 +1,4 @@
+import FamilyControls
 import NesTimerCore
 import SwiftUI
 
@@ -15,6 +16,12 @@ struct StatusView: View {
     @State private var tzCode = ""
     @State private var tzMessage: String?
     @State private var homeTZ = AppGroup.homeTimeZone
+    // "What counts": changed by a parent, after their code.
+    @State private var counted = Selections.load().counted
+    @State private var countedCode = ""
+    @State private var countedMessage: String?
+    @State private var showCountedPicker = false
+    @State private var countedLocked = AppGroup.read(Bool.self, from: AppGroup.countedLockedURL) ?? false
 
     /// The phone's own time zone differs from the one NesTimer follows (travel).
     private var travelling: Bool { TimeZone.current.identifier != homeTZ.identifier }
@@ -67,6 +74,7 @@ struct StatusView: View {
                 } footer: {
                     Text("Your parent can open it from the NesTimer app or dashboard.")
                 }
+                whatCountsSection
                 #if DEBUG
                 Section("Debug") {
                     Button("Refresh") { Task { await refresh() } }
@@ -95,9 +103,70 @@ struct StatusView: View {
             .navigationTitle("NesTimer")
             .navigationBarTitleDisplayMode(.inline)
             .refreshable { await refresh() }
+            .familyActivityPicker(isPresented: $showCountedPicker, selection: $counted)
+            .onChange(of: showCountedPicker) { _, open in
+                if !open { Task { await countedPickerClosed() } }
+            }
         }
         .task { await autoRefresh() }
         .onChange(of: phase) { _, p in if p == .active { Task { await autoRefresh() } } }
+    }
+
+    private static func summary(_ s: FamilyActivitySelection) -> String {
+        "\(s.categoryTokens.count) categories, \(s.applicationTokens.count) apps, \(s.webDomainTokens.count) sites"
+    }
+
+    private var whatCountsSection: some View {
+        Section {
+            Text(Self.summary(Selections.load().counted)).font(.callout)
+            if !countedLocked {
+                TextField("Parent's code to change (once)", text: $countedCode)
+                    .keyboardType(.numberPad)
+                    .font(.system(.title3, design: .monospaced))
+                    .onChange(of: countedCode) { _, v in
+                        countedCode = String(v.filter(\.isNumber).prefix(6))
+                        if countedCode.count == 6 { Task { await unlockCountedPicker() } }
+                    }
+            }
+            if let countedMessage { Text(countedMessage).font(.footnote) }
+        } header: {
+            Text("What counts")
+        } footer: {
+            Text("Time in these apps and categories uses up the daily limit. When time is up everything except Phone and Messages is blocked.")
+        }
+    }
+
+    private func unlockCountedPicker() async {
+        guard !countedLocked else { return }
+        let ok = await Engine.make().verifyParentCode(countedCode)
+        countedCode = ""
+        if ok {
+            counted = Selections.load().counted
+            countedMessage = nil
+            showCountedPicker = true
+        } else {
+            countedMessage = "That code didn't work, or it was already used."
+        }
+    }
+
+    /// Saves the new selection and re-arms monitoring with it. An empty selection would
+    /// count nothing: refused.
+    private func countedPickerClosed() async {
+        var selections = Selections.load()
+        guard !countedLocked, counted != selections.counted else { return }
+        // At least one category, as at setup: with apps only, any other app is free time.
+        guard !counted.categoryTokens.isEmpty else {
+            counted = selections.counted
+            countedMessage = "Pick at least one category. Nothing was changed."
+            return
+        }
+        selections.counted = counted
+        selections.save()
+        AppGroup.write(true, to: AppGroup.countedLockedURL)
+        countedLocked = true
+        countedMessage = "Saved. Counting \(Self.summary(counted)) from now on."
+        decision = await Engine.make().countedSelectionChanged(summary: Self.summary(counted))
+        lastSync = Date()
     }
 
     private var hero: some View {

@@ -12,6 +12,9 @@ enum AppGroup {
     static var selectionURL: URL { container.appendingPathComponent("selection.json") }
     static var shieldReasonURL: URL { container.appendingPathComponent("shield-reason.json") }
     static var homeTimeZoneURL: URL { container.appendingPathComponent("home-timezone.json") }
+    /// Set once a parent changed "What counts" from the status screen: further changes
+    /// are closed, because the unlock code the child is given would also open them.
+    static var countedLockedURL: URL { container.appendingPathComponent("counted-locked.json") }
 
     /// The time zone recorded at pairing. Day boundaries, downtime and activities follow it,
     /// so switching the phone's time zone can't start a new day early.

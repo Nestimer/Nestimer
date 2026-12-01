@@ -73,6 +73,19 @@ public actor SyncEngine {
     /// The app came to the foreground.
     public func onForeground() async -> Decision { await wake(observed: nil) }
 
+    /// The parent changed which apps and categories count (the selection is stored by the
+    /// app). What iOS has armed still counts the old selection: re-arm now, under a new
+    /// epoch, from today's count so far.
+    public func countedSelectionChanged(summary: String) async -> Decision {
+        let device = now()
+        store.update { s in
+            s.armedEvents = nil
+            s.recentArms = nil   // a parent's change is not a restart storm
+            note(&s, device, "counted changed: \(summary)")
+        }
+        return await wake(observed: nil)
+    }
+
     /// The parent's 6-digit code. True if it unlocked the phone.
     public func submitCode(_ code: String) async -> Bool {
         guard await verifyParentCode(code) else { return false }
