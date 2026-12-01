@@ -104,3 +104,58 @@ async def test_journal_rows_per_device_per_day_are_capped(client, monkeypatch):
                               headers=_agent(device))
         assert r.status_code == 200, "the report itself is still accepted"
     assert len(await _rows(device["id"])) == 3
+
+
+async def test_phone_diagnostics_are_journaled_even_when_the_total_repeats(client):
+    """An iPhone sends what woke it (which usage event, what the engine made of it), so a
+    disputed count can be traced from the journal without the phone's debug log."""
+    token = await register_user(client)
+    device = await create_device(client, token)
+    for diag in ("12:03:49 ev=e1.warn10-5 raw=5 acc=5", "12:04:10 arm e2 base=5 [warn5-10@5]"):
+        r = await client.post("/api/v1/agent/usage",
+                              json={"date": _today(), "total_minutes": 5.0, "diag": diag},
+                              headers=_agent(device))
+        assert r.status_code == 200
+    rows = await _rows(device["id"])
+    assert [r.diag for r in rows] == ["12:03:49 ev=e1.warn10-5 raw=5 acc=5", "12:04:10 arm e2 base=5 [warn5-10@5]"]
+
+
+async def test_diagnostics_are_optional_and_truncated_not_rejected(client):
+    token = await register_user(client)
+    device = await create_device(client, token)
+    r = await client.post("/api/v1/agent/usage", json={"date": _today(), "total_minutes": 1.0},
+                          headers=_agent(device))
+    assert r.status_code == 200
+    assert (await _rows(device["id"]))[0].diag is None
+    r = await client.post("/api/v1/agent/usage",
+                          json={"date": _today(), "total_minutes": 2.0, "diag": "x" * 20000 + "END"},
+                          headers=_agent(device))
+    assert r.status_code == 200, "an oversized diag must not cost the usage report"
+    stored = (await _rows(device["id"]))[-1].diag
+    assert len(stored) == 8000 and stored.endswith("END"), "the newest lines are kept"
+
+
+async def test_phone_resending_its_total_keeps_the_clamp_headroom(client):
+    """A diag-only report repeats the total; it must not reset the time the clamp allows
+    for usage that iOS reports late."""
+    from app.models.models import UsageLog
+    from sqlalchemy import select
+    token = await register_user(client)
+    device = await create_device(client, token)
+    from app.models.models import Device
+    async with _session() as db:
+        (await db.get(Device, device["id"])).platform = "ios"
+        await db.commit()
+    await client.post("/api/v1/agent/usage", json={"date": _today(), "total_minutes": 35.0},
+                      headers=_agent(device))
+    async with _session() as db:
+        log = (await db.execute(select(UsageLog).where(UsageLog.device_id == device["id"]))).scalar_one()
+        log.last_updated = datetime.now(timezone.utc) - timedelta(minutes=15)
+        await db.commit()
+    await client.post("/api/v1/agent/usage", json={"date": _today(), "total_minutes": 35.0, "diag": "hb"},
+                      headers=_agent(device))
+    await client.post("/api/v1/agent/usage", json={"date": _today(), "total_minutes": 50.0},
+                      headers=_agent(device))
+    async with _session() as db:
+        log = (await db.execute(select(UsageLog).where(UsageLog.device_id == device["id"]))).scalar_one()
+    assert log.total_minutes == 50.0

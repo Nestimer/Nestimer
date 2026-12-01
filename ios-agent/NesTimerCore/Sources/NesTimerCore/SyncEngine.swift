@@ -32,6 +32,10 @@ public actor SyncEngine {
     /// How long an arming may take to reach iOS (the extension arms after its callback
     /// returns) before a different live epoch means it was lost.
     public static let armGrace: TimeInterval = 30
+    /// Diagnostic lines kept for the next report; past this the oldest are dropped.
+    public static let diagLimit = 60
+    /// The server keeps at most 8000 characters; send only the newest lines that fit.
+    public static let diagMaxChars = 7500
 
     private let api: AgentAPI
     private let store: StateStore
@@ -124,7 +128,7 @@ public actor SyncEngine {
         let fired = firedEvent.map(PlannedEvent.parse(armName:))
 
         // (A) Local facts: rollover, usage growth, unlock expiry.
-        let (pending, reportDate, flushYesterday, useNetwork) = store.update { s -> (Double?, String, (String, Double)?, Bool) in
+        let (pending, reportDate, flushYesterday, useNetwork, diag) = store.update { s -> (Double?, String, (String, Double)?, Bool, [String]) in
             var flush: (String, Double)?
             let tampered = clockTampered(s, device: device)
             let today = localDate(device)
@@ -142,6 +146,7 @@ public actor SyncEngine {
 
             accumulateWallTime(&s, device: device, tampered: tampered)
             if var o = observed {
+                let raw = o, was = s.observedMinutes
                 // A late event from yesterday can't be more than the minutes since midnight,
                 // and usage can't grow faster than the clock (iOS fires thresholds early
                 // right after monitoring restarts).
@@ -149,13 +154,21 @@ public actor SyncEngine {
                 if let last = s.lastObservedAt, !tampered {
                     o = min(o, s.observedMinutes + max(0, device.timeIntervalSince(last)) / 60)
                 }
-                if let fired { o = min(o, eventCap(s, fired: fired.name)) }
+                let clockCapped = o
+                let evCap = fired.map { eventCap(s, fired: $0.name) } ?? .infinity
+                o = min(o, evCap)
                 if o > s.observedMinutes {
                     addObservation(&s, o)
                     s.lastObservedAt = device
                 } else if s.lastObservedAt == nil {
                     s.lastObservedAt = device
                 }
+                let ahead = (s.armedEvents ?? []).filter { Double($0.deviceMinutes) > was }.prefix(4)
+                    .map(\.name).joined(separator: ",")
+                note(&s, device, "ev \(firedEvent ?? "?") raw=\(Self.num(raw)) clock=\(Self.num(clockCapped))"
+                     + (evCap.isFinite ? " evcap=\(Self.num(evCap))" : "")
+                     + " obs \(Self.num(was))>\(Self.num(s.observedMinutes)) cur=e\(s.armEpoch.map(String.init) ?? "-")"
+                     + " armed=[\(ahead)]")
             }
             // iOS delivers each event once: whatever fired is no longer armed, even if the
             // clock cap kept our count below its point — so it gets re-armed from now.
@@ -174,14 +187,21 @@ public actor SyncEngine {
             let recent = s.lastNetworkAt.map { abs(device.timeIntervalSince($0)) < Self.networkDebounce } ?? false
             let useNetwork = !recent || flush != nil || s.snapshot == nil
             if useNetwork { s.lastNetworkAt = device }
-            return (pending, s.date, flush, useNetwork)
+            let diag = useNetwork ? Self.newestFitting(s.diagLines ?? []) : []
+            // Nothing new to count, but lines to send: report the same total with them.
+            let total = pending ?? (diag.isEmpty ? nil : s.countedMinutes)
+            return (total, s.date, flush, useNetwork, diag)
         }
 
         // (B) Network, holding no state.
         if let (date, total) = flushYesterday { try? await api.reportUsage(date: date, totalMinutes: total) }
         var reported: Double?
-        if useNetwork, let total = pending, (try? await api.reportUsage(date: reportDate, totalMinutes: total)) != nil {
+        var diagSent = false
+        if useNetwork, let total = pending,
+           (try? await api.reportUsage(date: reportDate, totalMinutes: total,
+                                       diag: diag.isEmpty ? nil : diag.joined(separator: "\n"))) != nil {
             reported = total
+            diagSent = !diag.isEmpty
         }
         let fetched = useNetwork ? try? await api.fetchConfig(localDate: reportDate) : nil
         let fetchedAtUptime = uptime()
@@ -191,6 +211,10 @@ public actor SyncEngine {
         // monitoring makes iOS wake the monitor extension, which needs the same lock.
         let plan = store.update { s -> EnforcementPlan in
             if let reported, s.date == reportDate { s.reportedMinutes = max(s.reportedMinutes, reported) }
+            if diagSent {
+                let sent = Set(diag)
+                s.diagLines?.removeAll { sent.contains($0) }
+            }
             if let fetched {
                 if let serverTime = fetched.serverTime {
                     s.anchorTime = serverTime
@@ -280,9 +304,13 @@ public actor SyncEngine {
         var events: [PlannedEvent]?
         switch armingNeeded(plannedEvents(decision, s), &s, device: device, liveEpoch: liveEpoch) {
         case .keep: break
-        case .arm(let e): events = e
+        case .arm(let e):
+            events = e
+            note(&s, device, "arm e\(s.armEpoch ?? 0) base=\(Self.num(s.observedMinutes)) live=e\(liveEpoch.map(String.init) ?? "-") "
+                 + e.map { "\($0.name)@\($0.armThreshold)" }.joined(separator: ","))
         case .deferred:
             // The events that matter can't be armed right now: not open and unwatched.
+            note(&s, device, "arm deferred (\(s.recentArms?.count ?? 0) restarts/min)")
             if !decision.isShielded { decision = .shield(.agentError) }
         }
         // Edges at or before policyTime are already decided; don't re-arm a window iOS
@@ -291,6 +319,11 @@ public actor SyncEngine {
         let windows = [SchedulePlanner.heartbeat(now: device)] + policyWindows(effectivePolicy(s), at: policyTime)
         var plan = EnforcementPlan(decision: decision, events: events,
                                    windows: windows, warnings: [], expired: false)
+        let described = Self.describe(decision)
+        if s.lastDecision != described {
+            note(&s, device, "\(described) counted=\(Self.num(s.countedMinutes))")
+            s.lastDecision = described
+        }
         switch decision {
         case .shield(let reason):
             plan.expired = !s.shielded && (reason == .timeExpired || reason == .deviceCapReached)
@@ -329,7 +362,11 @@ public actor SyncEngine {
             do {
                 try timed("armEvents") { try scheduler.armEvents(events) }
             } catch {
-                store.update { s in s.armedEvents = nil }  // retry next wake
+                let device = now()
+                store.update { s in
+                    s.armedEvents = nil  // retry next wake
+                    note(&s, device, "arm failed: \(error)")
+                }
                 if !decision.isShielded {
                     decision = .shield(.agentError)
                     store.update { s in s.shielded = true; s.paused = false }
@@ -346,6 +383,60 @@ public actor SyncEngine {
         for n in plan.warnings { notifier.warn(minutesLeft: n) }
         if plan.expired { notifier.expired() }
         return decision
+    }
+
+    // MARK: Diagnostics
+
+    /// Appends a line for the server's usage journal: "13:03:40 ev e17.warn1-14 …" (UTC).
+    private nonisolated func note(_ s: inout AgentState, _ device: Date, _ line: String) {
+        let t = Int(device.timeIntervalSince1970) % 86400
+        let stamp = String(format: "%02d:%02d:%02d", t / 3600, t / 60 % 60, t % 60)
+        var lines = s.diagLines ?? []
+        lines.append("\(stamp) \(line)")
+        if lines.count > Self.diagLimit { lines.removeFirst(lines.count - Self.diagLimit) }
+        s.diagLines = lines
+    }
+
+    /// The newest lines whose joined length fits `diagMaxChars`. Older ones stay pending
+    /// and go out with later reports (or are dropped at `diagLimit`).
+    static func newestFitting(_ lines: [String]) -> [String] {
+        var out: [String] = [], size = 0
+        for line in lines.reversed() {
+            let add = String(line.prefix(Self.diagMaxChars))
+            if size + add.count + 1 > Self.diagMaxChars { break }
+            out.append(add); size += add.count + 1
+        }
+        return out.reversed()
+    }
+
+    static func num(_ v: Double) -> String {
+        guard v.isFinite else { return "inf" }
+        return v == v.rounded() ? String(Int(v)) : String(format: "%.2f", v)
+    }
+
+    /// A decision without its changing numbers: logged when it changes.
+    static func describe(_ d: Decision) -> String {
+        switch d {
+        case .shield(let r):
+            switch r {
+            case .downtime(let until): return "shield downtime until \(until)"
+            case .timeExpired: return "shield time"
+            case .deviceCapReached: return "shield cap"
+            case .clockChanged: return "shield clock"
+            case .agentError: return "shield agentError"
+            }
+        case .open(let remaining, let why):
+            let w: String
+            switch why {
+            case .activity: w = "activity"
+            case .temporaryUnlock: w = "unlock"
+            case .bonus: w = "bonus"
+            case .withinLimit: w = "limit"
+            case .noLimit: w = "nolimit"
+            }
+            // Whole minutes left, so it's logged as it counts down, not on every wake.
+            return remaining.map { "open \(w) left=\(Int($0.rounded(.down)))" } ?? "open \(w)"
+        }
     }
 
     // MARK: Time
@@ -435,6 +526,7 @@ public actor SyncEngine {
         { $0.lastCodeStep = $1.lastCodeStep }, { $0.anchorTime = $1.anchorTime }, { $0.anchorUptime = $1.anchorUptime },
         { $0.latestTrusted = $1.latestTrusted }, { $0.lastWakeAt = $1.lastWakeAt }, { $0.paused = $1.paused },
         { $0.armEpoch = $1.armEpoch }, { $0.recentArms = $1.recentArms },
+        { $0.diagLines = $1.diagLines }, { $0.lastDecision = $1.lastDecision },
     ]
 
     private static func clearUnlock(_ s: inout AgentState) {

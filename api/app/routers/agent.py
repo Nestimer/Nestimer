@@ -301,7 +301,8 @@ def _clamp_reported_minutes(
 
 
 async def _journal_usage_report(
-    db: AsyncSession, device_id: str, date: str, reported: float, stored: float, now: datetime
+    db: AsyncSession, device_id: str, date: str, reported: float, stored: float, now: datetime,
+    diag: str | None = None,
 ) -> None:
     """Record one usage report in `usage_reports`, skipping exact repeats of the last row
     (a locked Mac re-sends its total every 5 s) and stopping at a per-day cap."""
@@ -313,7 +314,7 @@ async def _journal_usage_report(
         .limit(1)
     )
     last = result.first()
-    if last is None or tuple(last) != (date, reported, stored):
+    if diag or last is None or tuple(last) != (date, reported, stored):
         result = await db.execute(
             select(func.count()).select_from(UsageReportLog).where(
                 UsageReportLog.device_id == device_id,
@@ -323,7 +324,7 @@ async def _journal_usage_report(
         if result.scalar_one() < USAGE_JOURNAL_MAX_ROWS_PER_DAY:
             db.add(UsageReportLog(
                 device_id=device_id, date=date, reported_minutes=reported,
-                stored_minutes=stored, received_at=now,
+                stored_minutes=stored, received_at=now, diag=diag,
             ))
 
     if now.timestamp() - _last_journal_purge >= USAGE_JOURNAL_PURGE_EVERY_SECONDS:
@@ -355,6 +356,7 @@ async def report_usage(
     log = result.scalar_one_or_none()
 
     if log:
+        previous_total = log.total_minutes or 0.0
         log.total_minutes = _clamp_reported_minutes(
             reported=report.total_minutes,
             previous=log.total_minutes or 0.0,
@@ -363,7 +365,11 @@ async def report_usage(
             device_id=device.id,
             date=report.date,
         )
-        log.last_updated = now
+        # A phone re-sends an unchanged total to deliver diagnostics. That must not use up
+        # the headroom the clamp gives late iOS events (it counts from `last_updated`).
+        # A locked Mac's 5 s re-sends keep moving it, as before.
+        if device.platform == "macos" or log.total_minutes != previous_total:
+            log.last_updated = now
     else:
         # First report for this device/date. There is no previous total for the date,
         # but a Mac's counter is live: it reports its running total on every sync, so
@@ -394,7 +400,8 @@ async def report_usage(
         )
         db.add(log)
 
-    await _journal_usage_report(db, device.id, report.date, report.total_minutes, log.total_minutes, now)
+    await _journal_usage_report(db, device.id, report.date, report.total_minutes, log.total_minutes, now,
+                                report.diag)
 
     device.last_seen = now
     await db.commit()

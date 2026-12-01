@@ -160,10 +160,22 @@ class PolicyOut(BaseModel):
 DATE_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
+DIAG_MAX_CHARS = 8000
+
+
 class UsageReport(BaseModel):
     """Sent by the macOS agent to report usage."""
     date: str
     total_minutes: float = Field(ge=0.0)
+    # Phones only: what the agent saw since its last report (usage events, armings), kept
+    # in the usage journal to trace a disputed count.
+    # Truncated, never rejected: a diag problem must not fail the usage report.
+    diag: Optional[str] = None
+
+    @field_validator("diag")
+    @classmethod
+    def truncate_diag(cls, v: Optional[str]) -> Optional[str]:
+        return v[-DIAG_MAX_CHARS:] if v else v
 
     @field_validator("date")
     @classmethod

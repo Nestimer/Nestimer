@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime, time, timezone
 
-from sqlalchemy import Column, String, Integer, Boolean, DateTime, Time, ForeignKey, Float, UniqueConstraint, Index
+from sqlalchemy import Column, String, Integer, Boolean, DateTime, Time, ForeignKey, Float, Text, UniqueConstraint, Index
 from sqlalchemy.orm import relationship
 
 from ..database import Base
@@ -139,6 +139,7 @@ class UsageReportLog(Base):
     date = Column(String, nullable=False)  # the agent's local YYYY-MM-DD
     reported_minutes = Column(Float, nullable=False)
     stored_minutes = Column(Float, nullable=False)  # after the clamp
+    diag = Column(Text, nullable=True)  # phone agents: what woke them since the last report
     received_at = Column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
 
 
