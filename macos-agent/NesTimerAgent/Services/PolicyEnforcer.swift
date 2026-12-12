@@ -86,10 +86,12 @@ class PolicyEnforcer {
             guard let self else { return }
             NSLog("[NesTimerAgent] PolicyEnforcer: power off requested, resuming frozen apps")
             self.deepLock.powerOff()
+            self.mediaController.resumeFrozenApps()
             DispatchQueue.main.asyncAfter(deadline: .now() + 60) { [weak self] in
                 guard let self, self.isLocked else { return }
                 NSLog("[NesTimerAgent] PolicyEnforcer: still running after power off request, re-engaging deep lock")
                 self.deepLock.engage()
+                self.mediaController.reapplyFreeze()
             }
         }
         // Catch apps opened while locked without waiting for the next evaluate().
@@ -126,6 +128,16 @@ class PolicyEnforcer {
         isLocked = false
         deepLock.disengage()
         mediaController.onUnlock()
+    }
+
+    /// The agent is exiting (quit, SIGTERM from the watchdog's update): resume everything it
+    /// froze and drop hardening, so nothing stays frozen without an agent to undo it.
+    func resumeAllForExit() {
+        deepLock.powerOff()
+        mediaController.resumeFrozenApps()
+        keyboardGuard.stop()
+        KioskMode.exit()
+        NSLog("[NesTimerAgent] PolicyEnforcer: exiting, resumed frozen apps")
     }
 
     /// Apply the parent's kill switch. Turning it off while locked resumes everything deep lock

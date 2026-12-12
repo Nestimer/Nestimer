@@ -358,6 +358,23 @@ check("testAccessoryAppNotARoot",
       ], ownPID: 50, uid: 501),
       [])
 
+check("testTerminalShellBehindRootLoginFrozen",
+      DeepLockRules.freezeTargets([
+          proc(400, bundle: "com.apple.Terminal", regular: true),
+          proc(401, ppid: 400, uid: 0, name: "login"),
+          proc(402, ppid: 401, name: "zsh"),
+          proc(403, ppid: 402, name: "java"),
+      ], ownPID: 50, uid: 501),
+      [400, 402, 403])
+
+check("testOwnPidStopsTheWalk",
+      DeepLockRules.freezeTargets([
+          proc(410, bundle: "com.googlecode.iterm2", regular: true),
+          proc(50, ppid: 410, name: "NesTimerAgent"),
+          proc(411, ppid: 50, name: "agent-child"),
+      ], ownPID: 50, uid: 501),
+      [410])
+
 // MARK: - Deep lock: key filter (CGEventType raw values; NX flag masks)
 
 check("testTopRowDigitPasses", DeepLockRules.shouldPass(eventType: 10, keyCode: 18, flags: 0), true)
@@ -371,6 +388,8 @@ check("testLetterDropped", DeepLockRules.shouldPass(eventType: 10, keyCode: 0, f
 check("testF11Dropped", DeepLockRules.shouldPass(eventType: 10, keyCode: 103, flags: 0), false)
 check("testSystemDefinedDropped", DeepLockRules.shouldPass(eventType: 14, keyCode: 0, flags: 0), false)
 check("testSwipeDropped", DeepLockRules.shouldPass(eventType: 31, keyCode: 0, flags: 0), false)
+check("testPowerKeyPasses", DeepLockRules.shouldPass(eventType: 14, keyCode: 0, flags: 0, systemSubtype: 1), true)
+check("testMediaKeyDropped", DeepLockRules.shouldPass(eventType: 14, keyCode: 0, flags: 0, systemSubtype: 8), false)
 check("testFlagsChangedPasses", DeepLockRules.shouldPass(eventType: 12, keyCode: 56, flags: 0x20000), true)
 
 // MARK: - Deep lock engine
@@ -466,7 +485,7 @@ do {
     h.lock.engage()
     h.lock.powerOff()
     check("testPowerOffResumesAndStopsRefreezing_conts", Set(h.conts), [100, 101])
-    check("testPowerOffResumesAndStopsRefreezing_harden", h.hardening == [true, false], true)
+    check("testPowerOffKeepsHardening", h.hardening == [true], true)
     h.stops.removeAll()
     h.lock.refresh()
     check("testPowerOffResumesAndStopsRefreezing_refresh", Set(h.stops), [])

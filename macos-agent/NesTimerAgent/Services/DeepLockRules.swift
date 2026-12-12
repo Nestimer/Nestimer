@@ -33,11 +33,12 @@ enum DeepLockRules {
     static let webKitHelperPrefix = "com.apple.WebKit."
 
     /// Roots are the user's regular apps (minus protected ones) plus WebKit helpers; the
-    /// result is the roots plus every same-user descendant. Our own PID, protected apps and
-    /// other users' processes are never included.
+    /// result is the roots plus every same-user descendant. Other users' processes are walked
+    /// through but never included (Terminal → root `login` → the user's shell and whatever it
+    /// started). Our own PID, launchd and protected apps stop the walk entirely.
     static func freezeTargets(_ procs: [ProcSnapshot], ownPID: Int32, uid: UInt32) -> Set<Int32> {
-        func excluded(_ p: ProcSnapshot) -> Bool {
-            p.uid != uid || p.pid == ownPID || p.pid <= 1 ||
+        func blocked(_ p: ProcSnapshot) -> Bool {
+            p.pid == ownPID || p.pid <= 1 ||
                 (p.bundleID.map { protectedBundleIDs.contains($0) } ?? false)
         }
 
@@ -45,12 +46,14 @@ enum DeepLockRules {
         for p in procs { children[p.ppid, default: []].append(p) }
 
         var targets = Set<Int32>()
+        var visited = Set<Int32>()
         var queue = procs.filter { p in
-            !excluded(p) && (p.isRegularApp || p.executableName.hasPrefix(webKitHelperPrefix))
+            p.uid == uid && !blocked(p) && (p.isRegularApp || p.executableName.hasPrefix(webKitHelperPrefix))
         }
         while let p = queue.popLast() {
-            guard targets.insert(p.pid).inserted else { continue }
-            for child in children[p.pid] ?? [] where !excluded(child) {
+            guard visited.insert(p.pid).inserted else { continue }
+            if p.uid == uid { targets.insert(p.pid) }
+            for child in children[p.pid] ?? [] where !blocked(child) {
                 queue.append(child)
             }
         }
@@ -70,15 +73,21 @@ enum DeepLockRules {
     /// keypad digits carry it and must reach the code field.
     static let blockedModifierMask: UInt64 = 0x100000 | 0x40000 | 0x80000 | 0x800000 | 0x20000
 
-    /// `eventType` is a `CGEventType` raw value. Key down/up pass only for an allowed key with
-    /// no blocked modifier; modifier-only changes pass; everything else (system-defined media
-    /// and brightness keys, trackpad gestures) is dropped.
-    static func shouldPass(eventType: UInt32, keyCode: Int64, flags: UInt64) -> Bool {
+    /// NX_SUBTYPE_POWER_KEY: the power button's shutdown dialog stays reachable while locked.
+    static let powerKeySubtype = 1
+
+    /// `eventType` is a `CGEventType` raw value; `systemSubtype` is the `NSEvent.subtype` of a
+    /// system-defined (14) event. Key down/up pass only for an allowed key with no blocked
+    /// modifier; modifier-only changes pass; the power key passes; everything else
+    /// (media and brightness keys, scroll, trackpad gestures) is dropped.
+    static func shouldPass(eventType: UInt32, keyCode: Int64, flags: UInt64, systemSubtype: Int = -1) -> Bool {
         switch eventType {
         case 10, 11:   // keyDown, keyUp
             return allowedKeyCodes.contains(keyCode) && flags & blockedModifierMask == 0
         case 12:       // flagsChanged
             return true
+        case 14:       // systemDefined
+            return systemSubtype == powerKeySubtype
         default:
             return false
         }

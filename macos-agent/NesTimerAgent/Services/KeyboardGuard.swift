@@ -9,6 +9,12 @@ import ApplicationServices
 final class KeyboardGuard {
     private var tap: CFMachPort?
     private var source: CFRunLoopSource?
+    /// The deep lock wants the guard on (between start() and stop()).
+    private var wanted = false
+    /// macOS's own lock screen / login window or another user's session is in front: the tap
+    /// must not eat the account password, so it is removed until our session is back.
+    private var pausedBySystem = false
+    private var observers: [(NotificationCenter, NSObjectProtocol)] = []
 
     static var isTrusted: Bool { AXIsProcessTrusted() }
 
@@ -25,6 +31,43 @@ final class KeyboardGuard {
 
     @discardableResult
     func start() -> Bool {
+        wanted = true
+        observeSessionChanges()
+        guard !pausedBySystem else { return true }
+        return installTap()
+    }
+
+    func stop() {
+        wanted = false
+        removeTap()
+    }
+
+    private func observeSessionChanges() {
+        guard observers.isEmpty else { return }
+        let distributed = DistributedNotificationCenter.default()
+        let workspace = NSWorkspace.shared.notificationCenter
+        let pause: (Notification) -> Void = { [weak self] n in self?.systemPause(true, n.name.rawValue) }
+        let resume: (Notification) -> Void = { [weak self] n in self?.systemPause(false, n.name.rawValue) }
+        observers = [
+            (distributed, distributed.addObserver(forName: .init("com.apple.screenIsLocked"), object: nil, queue: .main, using: pause)),
+            (distributed, distributed.addObserver(forName: .init("com.apple.screenIsUnlocked"), object: nil, queue: .main, using: resume)),
+            (workspace, workspace.addObserver(forName: NSWorkspace.sessionDidResignActiveNotification, object: nil, queue: .main, using: pause)),
+            (workspace, workspace.addObserver(forName: NSWorkspace.sessionDidBecomeActiveNotification, object: nil, queue: .main, using: resume)),
+        ]
+    }
+
+    private func systemPause(_ paused: Bool, _ reason: String) {
+        pausedBySystem = paused
+        NSLog("[NesTimerAgent] KeyboardGuard: \(paused ? "paused" : "resumed") (\(reason))")
+        if paused {
+            removeTap()
+        } else if wanted {
+            installTap()
+        }
+    }
+
+    @discardableResult
+    private func installTap() -> Bool {
         guard tap == nil else { return true }
         guard Self.isTrusted else {
             NSLog("[NesTimerAgent] KeyboardGuard: not started, Accessibility permission missing")
@@ -52,7 +95,7 @@ final class KeyboardGuard {
         return true
     }
 
-    func stop() {
+    private func removeTap() {
         guard let tap else { return }
         CGEvent.tapEnable(tap: tap, enable: false)
         if let source { CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes) }
@@ -67,7 +110,10 @@ final class KeyboardGuard {
         NSLog("[NesTimerAgent] KeyboardGuard: tap was disabled by the system, re-enabled")
     }
 
-    deinit { stop() }
+    deinit {
+        removeTap()
+        for (center, token) in observers { center.removeObserver(token) }
+    }
 }
 
 private func keyboardGuardCallback(
@@ -80,6 +126,8 @@ private func keyboardGuardCallback(
         return Unmanaged.passUnretained(event)
     }
     let keyCode = event.getIntegerValueField(.keyboardEventKeycode)
-    let pass = DeepLockRules.shouldPass(eventType: type.rawValue, keyCode: keyCode, flags: event.flags.rawValue)
+    let subtype = type.rawValue == 14 ? Int(NSEvent(cgEvent: event)?.subtype.rawValue ?? -1) : -1
+    let pass = DeepLockRules.shouldPass(eventType: type.rawValue, keyCode: keyCode,
+                                        flags: event.flags.rawValue, systemSubtype: subtype)
     return pass ? Unmanaged.passUnretained(event) : nil
 }

@@ -66,9 +66,11 @@ final class DeepLock {
         if on { activate() } else { deactivate() }
     }
 
+    /// Shutdown/restart/logout confirmed: resume everything so apps can quit. Hardening stays
+    /// on: if the shutdown is cancelled the lock must not have opened up.
     func powerOff() {
         poweringOff = true
-        deactivate()
+        resumeAll()
     }
 
     /// Resume processes a previous agent instance left frozen. Only PIDs whose start time still
@@ -144,8 +146,11 @@ final class DeepLock {
         guard let data = try? JSONEncoder().encode(entries) else { return }
         let dir = (storePath as NSString).deletingLastPathComponent
         try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
-        if !FileManager.default.createFile(atPath: storePath, contents: data) {
-            NSLog("[NesTimerAgent] DeepLock: failed to write \(storePath)")
+        do {
+            // Atomic: a kill mid-write must never leave a truncated store that recovery reads as empty.
+            try data.write(to: URL(fileURLWithPath: storePath), options: .atomic)
+        } catch {
+            NSLog("[NesTimerAgent] DeepLock: failed to write \(storePath): \(error)")
         }
     }
 
