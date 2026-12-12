@@ -309,6 +309,13 @@ class MediaController {
         NSLog("[NesTimerAgent] MediaController: locked (suspended \(suspendedPIDs.count) apps)")
     }
 
+    /// Re-freeze the listed media apps while locked: used when the deep lock is switched off
+    /// mid-lock and has just resumed everything it froze, including these.
+    func reapplyFreeze() {
+        guard isLocked else { return }
+        suspendMediaApps()
+    }
+
     /// Called when lock screen is dismissed.
     func onUnlock() {
         guard isLocked else { return }

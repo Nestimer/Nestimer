@@ -24,6 +24,11 @@
 		AA0015 /* watchdog.plist in Resources */ = {isa = PBXBuildFile; fileRef = BB0015 /* watchdog.plist */; };
 		AA0016 /* KeychainStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0016 /* KeychainStore.swift */; };
 		AA0017 /* MediaController.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0017 /* MediaController.swift */; };
+		AA0050 /* DeepLockRules.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0050 /* DeepLockRules.swift */; };
+		AA0051 /* DeepLock.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0051 /* DeepLock.swift */; };
+		AA0052 /* ProcessSnapshot.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0052 /* ProcessSnapshot.swift */; };
+		AA0053 /* KeyboardGuard.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0053 /* KeyboardGuard.swift */; };
+		AA0054 /* KioskMode.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0054 /* KioskMode.swift */; };
 		AA0018 /* RemainingTime.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0018 /* RemainingTime.swift */; };
 /* End PBXBuildFile section */
 
@@ -45,6 +50,11 @@
 		BB0015 /* watchdog.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = watchdog.plist; sourceTree = "<group>"; };
 		BB0016 /* KeychainStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeychainStore.swift; sourceTree = "<group>"; };
 		BB0017 /* MediaController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaController.swift; sourceTree = "<group>"; };
+		BB0050 /* DeepLockRules.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeepLockRules.swift; sourceTree = "<group>"; };
+		BB0051 /* DeepLock.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeepLock.swift; sourceTree = "<group>"; };
+		BB0052 /* ProcessSnapshot.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProcessSnapshot.swift; sourceTree = "<group>"; };
+		BB0053 /* KeyboardGuard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeyboardGuard.swift; sourceTree = "<group>"; };
+		BB0054 /* KioskMode.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KioskMode.swift; sourceTree = "<group>"; };
 		BB0018 /* RemainingTime.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemainingTime.swift; sourceTree = "<group>"; };
 		CC0001 /* NesTimerAgent.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = NesTimerAgent.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		CC0002 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
@@ -89,6 +99,11 @@
 				BB0013 /* SystemInstaller.swift */,
 				BB0016 /* KeychainStore.swift */,
 				BB0017 /* MediaController.swift */,
+				BB0050 /* DeepLockRules.swift */,
+				BB0051 /* DeepLock.swift */,
+				BB0052 /* ProcessSnapshot.swift */,
+				BB0053 /* KeyboardGuard.swift */,
+				BB0054 /* KioskMode.swift */,
 				BB0018 /* RemainingTime.swift */,
 			);
 			path = Services;
@@ -191,6 +206,11 @@
 				AA0013 /* SystemInstaller.swift in Sources */,
 				AA0016 /* KeychainStore.swift in Sources */,
 				AA0017 /* MediaController.swift in Sources */,
+				AA0050 /* DeepLockRules.swift in Sources */,
+				AA0051 /* DeepLock.swift in Sources */,
+				AA0052 /* ProcessSnapshot.swift in Sources */,
+				AA0053 /* KeyboardGuard.swift in Sources */,
+				AA0054 /* KioskMode.swift in Sources */,
 				AA0018 /* RemainingTime.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

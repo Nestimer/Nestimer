@@ -90,6 +90,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         // Start self-protection (skip in dev mode — allows normal quit)
         if !agentConfig.devMode {
             selfProtection.start()
+            // Deep lock's keyboard guard needs Accessibility; the parent grants it once.
+            KeyboardGuard.promptOnce()
         } else {
             NSLog("[NesTimerAgent] DEV: Self-protection DISABLED")
         }
