@@ -41,6 +41,7 @@ SOURCES=(
     "$SERVICES_DIR/RemainingTime.swift"
     "$SERVICES_DIR/APIClient.swift"
     "$SERVICES_DIR/UsageTracker.swift"
+    "$SERVICES_DIR/DeepLockRules.swift"
     "$AGENT_VIEWS_DIR/LockScreenWindow.swift"
 )
 
@@ -88,6 +89,15 @@ func check(_ name: String, _ actual: Bool, _ expected: Bool) {
 func fail(_ name: String, _ message: String) {
     failures += 1
     FileHandle.standardError.write("FAIL: \(name) — \(message)\n".data(using: .utf8)!)
+}
+
+func check(_ name: String, _ actual: Set<Int32>, _ expected: Set<Int32>) {
+    if actual != expected {
+        failures += 1
+        FileHandle.standardError.write("FAIL: \(name) — expected \(expected.sorted()), got \(actual.sorted())\n".data(using: .utf8)!)
+    } else {
+        print("PASS: \(name)")
+    }
 }
 
 func checkNotEqual(_ name: String, _ actual: String, _ notExpected: String) {
@@ -279,6 +289,88 @@ do {
     tracker.setUsedMinutes(104, forDate: "2026-11-18")
     check("testYesterdaysServerTotalIsNotAppliedToToday", tracker.snapshot().minutes, 0)
 }
+
+// MARK: - Deep lock: config flag
+
+do {
+    let legacy = """
+    {"downtime_enabled": false, "downtime_start": "22:00", "downtime_end": "08:00",
+     "screen_time_enabled": true, "screen_time_limit_minutes": 120, "used_minutes_today": 0}
+    """.data(using: .utf8)!
+    check("testLegacyConfigDefaultsDeepLockOn", try JSONDecoder().decode(ServerPolicy.self, from: legacy).deepLockEnabled, true)
+    let off = """
+    {"downtime_enabled": false, "downtime_start": "22:00", "downtime_end": "08:00",
+     "screen_time_enabled": true, "screen_time_limit_minutes": 120, "used_minutes_today": 0,
+     "deep_lock_enabled": false}
+    """.data(using: .utf8)!
+    check("testDeepLockOffDecodes", try JSONDecoder().decode(ServerPolicy.self, from: off).deepLockEnabled, false)
+} catch {
+    fail("testDeepLockConfig", "decode threw \(error)")
+}
+
+// MARK: - Deep lock: freeze targets
+
+func proc(_ pid: Int32, ppid: Int32 = 1, uid: UInt32 = 501, name: String = "x",
+          bundle: String? = nil, regular: Bool = false) -> ProcSnapshot {
+    ProcSnapshot(pid: pid, ppid: ppid, uid: uid, startTime: UInt64(pid) * 1000,
+                 executableName: name, bundleID: bundle, isRegularApp: regular)
+}
+
+check("testRegularAppAndChildrenFrozen",
+      DeepLockRules.freezeTargets([
+          proc(100, bundle: "net.minecraft.launcher", regular: true),
+          proc(101, ppid: 100, name: "java"),
+          proc(102, ppid: 101, name: "java-helper"),
+          proc(300, name: "unrelated-daemon"),
+      ], ownPID: 50, uid: 501),
+      [100, 101, 102])
+
+check("testProtectedAndOwnPidNeverFrozen",
+      DeepLockRules.freezeTargets([
+          proc(10, bundle: "com.apple.finder", regular: true),
+          proc(11, bundle: "com.apple.dock", regular: true),
+          proc(50, bundle: "com.nestimer.agent", regular: true),
+          proc(60, bundle: "com.google.Chrome", regular: true),
+          proc(61, ppid: 60, name: "Google Chrome Helper"),
+      ], ownPID: 50, uid: 501),
+      [60, 61])
+
+check("testOtherUidNeverFrozen",
+      DeepLockRules.freezeTargets([
+          proc(70, uid: 0, bundle: "com.example.rootapp", regular: true),
+          proc(71, ppid: 70, uid: 0, name: "child"),
+          proc(80, bundle: "com.example.game", regular: true),
+          proc(81, ppid: 80, uid: 0, name: "setuid-helper"),
+      ], ownPID: 50, uid: 501),
+      [80])
+
+check("testWebKitHelpersFrozen",
+      DeepLockRules.freezeTargets([
+          proc(90, name: "com.apple.WebKit.WebContent"),
+          proc(91, name: "com.apple.WebKit.GPU"),
+      ], ownPID: 50, uid: 501),
+      [90, 91])
+
+check("testAccessoryAppNotARoot",
+      DeepLockRules.freezeTargets([
+          proc(95, bundle: "com.example.menubar", regular: false),
+      ], ownPID: 50, uid: 501),
+      [])
+
+// MARK: - Deep lock: key filter (CGEventType raw values; NX flag masks)
+
+check("testTopRowDigitPasses", DeepLockRules.shouldPass(eventType: 10, keyCode: 18, flags: 0), true)
+check("testKeypadDigitPasses", DeepLockRules.shouldPass(eventType: 10, keyCode: 83, flags: 0x200000), true)
+check("testDeletePasses", DeepLockRules.shouldPass(eventType: 10, keyCode: 51, flags: 0), true)
+check("testKeyUpOfDigitPasses", DeepLockRules.shouldPass(eventType: 11, keyCode: 18, flags: 0), true)
+check("testFnDigitDropped", DeepLockRules.shouldPass(eventType: 10, keyCode: 18, flags: 0x800000), false)
+check("testShiftDigitDropped", DeepLockRules.shouldPass(eventType: 10, keyCode: 18, flags: 0x20000), false)
+check("testCmdSpaceDropped", DeepLockRules.shouldPass(eventType: 10, keyCode: 49, flags: 0x100000), false)
+check("testLetterDropped", DeepLockRules.shouldPass(eventType: 10, keyCode: 0, flags: 0), false)
+check("testF11Dropped", DeepLockRules.shouldPass(eventType: 10, keyCode: 103, flags: 0), false)
+check("testSystemDefinedDropped", DeepLockRules.shouldPass(eventType: 14, keyCode: 0, flags: 0), false)
+check("testSwipeDropped", DeepLockRules.shouldPass(eventType: 31, keyCode: 0, flags: 0), false)
+check("testFlagsChangedPasses", DeepLockRules.shouldPass(eventType: 12, keyCode: 56, flags: 0x20000), true)
 
 // MARK: - Report
 
