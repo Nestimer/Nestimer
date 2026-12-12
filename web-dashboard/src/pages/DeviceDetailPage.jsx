@@ -150,6 +150,13 @@ export default function DeviceDetailPage() {
     setSavingCap(false)
   }
 
+  const saveDeepLock = async (enabled) => {
+    try {
+      const updated = await api.updateDevice(id, { deep_lock_enabled: enabled })
+      setDevice(updated)
+    } catch (e) { alert(e.message) }
+  }
+
   const moveToChild = async (childId) => {
     try {
       const updated = await api.updateDevice(id, { child_id: childId })
@@ -479,6 +486,26 @@ export default function DeviceDetailPage() {
           </>
         )}
       </div>
+
+      {/* Deep lock: macOS only. Parent kill switch for freezing apps / blocking keys while locked. */}
+      {device.platform === 'macos' && (
+        <>
+          <h2 className="section-title">Lock Behavior</h2>
+          <div className="card">
+            <div className="toggle-row">
+              <div>
+                <div className="toggle-label">Deep lock</div>
+                <div className="toggle-sublabel">Freeze apps and block system keys while locked</div>
+              </div>
+              <input
+                type="checkbox"
+                checked={device.deep_lock_enabled !== false}
+                onChange={(e) => saveDeepLock(e.target.checked)}
+              />
+            </div>
+          </div>
+        </>
+      )}
 
       {/* Shared daily budget: per-device cap + which child this device belongs to */}
       <h2 className="section-title">Shared Daily Budget</h2>
