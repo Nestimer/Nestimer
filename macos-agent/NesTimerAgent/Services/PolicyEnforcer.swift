@@ -6,6 +6,15 @@ class PolicyEnforcer {
     private let lockScreen = LockScreenWindow()
     private let notifications: NotificationManager
     private let mediaController = MediaController()
+    private let keyboardGuard = KeyboardGuard()
+    /// Freeze-everything + kiosk + keyboard guard while locked. Dry-run in dev mode.
+    private var deepLock: DeepLock!
+    private var powerOffObserver: NSObjectProtocol?
+    private var launchObserver: NSObjectProtocol?
+    private static let frozenStorePath: String = {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+        return base.appendingPathComponent("NesTimerAgent/frozen-pids.json").path
+    }()
     private var lastPolicyLimitMinutes: Int?
     /// Last-seen device cap, as a double optional: `nil` (outer) means "no policy evaluated
     /// yet", `.some(nil)` means "a policy was evaluated and it had no cap". This distinguishes
@@ -36,6 +45,60 @@ class PolicyEnforcer {
 
     init(notificationManager: NotificationManager) {
         self.notifications = notificationManager
+        // A previous instance killed mid-lock may have left apps frozen: resume them first.
+        DeepLock.recoverFromCrash(storePath: Self.frozenStorePath, snapshot: ProcessSnapshot.current()) { pid, sig in
+            kill(pid, sig)
+        }
+        #if DEBUG
+        deepLock = makeDeepLock(dryRun: true)
+        #else
+        deepLock = makeDeepLock(dryRun: false)
+        #endif
+        observeWorkspace()
+    }
+
+    private func makeDeepLock(dryRun: Bool) -> DeepLock {
+        DeepLock(
+            snapshot: { ProcessSnapshot.current() },
+            signal: { pid, sig in _ = kill(pid, sig) },
+            harden: { [weak self] on in
+                guard let self else { return }
+                if on {
+                    KioskMode.enter()
+                    self.keyboardGuard.start()
+                } else {
+                    self.keyboardGuard.stop()
+                    KioskMode.exit()
+                }
+            },
+            ownPID: getpid(),
+            uid: getuid(),
+            storePath: Self.frozenStorePath,
+            dryRun: dryRun
+        )
+    }
+
+    private func observeWorkspace() {
+        let center = NSWorkspace.shared.notificationCenter
+        // Shutdown/restart/logout confirmed: frozen apps would stall it, so resume everything.
+        // If an app cancels the shutdown and we are still running a minute later, re-freeze.
+        powerOffObserver = center.addObserver(forName: NSWorkspace.willPowerOffNotification, object: nil, queue: .main) { [weak self] _ in
+            guard let self else { return }
+            NSLog("[NesTimerAgent] PolicyEnforcer: power off requested, resuming frozen apps")
+            self.deepLock.powerOff()
+            self.mediaController.resumeFrozenApps()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 60) { [weak self] in
+                guard let self, self.isLocked else { return }
+                NSLog("[NesTimerAgent] PolicyEnforcer: still running after power off request, re-engaging deep lock")
+                self.deepLock.engage()
+                self.mediaController.reapplyFreeze()
+            }
+        }
+        // Catch apps opened while locked without waiting for the next evaluate().
+        launchObserver = center.addObserver(forName: NSWorkspace.didLaunchApplicationNotification, object: nil, queue: .main) { [weak self] _ in
+            guard let self, self.isLocked else { return }
+            self.deepLock.refresh()
+        }
     }
 
     /// Set a callback for when a TOTP code is submitted on the lock screen.
@@ -57,18 +120,43 @@ class PolicyEnforcer {
         guard !isLocked else { return }
         isLocked = true
         mediaController.onLock()
+        deepLock.engage()
     }
 
     private func transitionToUnlocked() {
         guard isLocked else { return }
         isLocked = false
+        deepLock.disengage()
         mediaController.onUnlock()
+    }
+
+    /// The agent is exiting (quit, SIGTERM from the watchdog's update): resume everything it
+    /// froze and drop hardening, so nothing stays frozen without an agent to undo it.
+    func resumeAllForExit() {
+        deepLock.powerOff()
+        mediaController.resumeFrozenApps()
+        keyboardGuard.stop()
+        KioskMode.exit()
+        NSLog("[NesTimerAgent] PolicyEnforcer: exiting, resumed frozen apps")
+    }
+
+    /// Apply the parent's kill switch. Turning it off while locked resumes everything deep lock
+    /// froze, so the list-based freeze is re-applied to keep the old behavior exactly.
+    private func applyDeepLockSwitch(_ on: Bool) {
+        guard on != deepLock.enabled else { return }
+        deepLock.setEnabled(on)
+        if !on && isLocked {
+            mediaController.reapplyFreeze()
+        }
     }
 
     /// Enable dev mode on the lock screen (auto-unlock, emergency hotkey, lower window level).
     func configureDevMode(enabled: Bool, autoUnlockSeconds: TimeInterval = 10) {
         lockScreen.devMode = enabled
         lockScreen.devAutoUnlockSeconds = autoUnlockSeconds
+        if enabled && !isLocked {
+            deepLock = makeDeepLock(dryRun: true)
+        }
         if enabled {
             NSLog("[NesTimerAgent] PolicyEnforcer: dev mode enabled (auto-unlock: \(Int(autoUnlockSeconds))s)")
         }
@@ -88,6 +176,7 @@ class PolicyEnforcer {
     /// snapshot.
     func evaluate(policy: ServerPolicy, usedMinutesToday: Double, deviceUsedMinutes: Double? = nil) {
         let deviceUsed = deviceUsedMinutes ?? policy.deviceUsedMinutes
+        applyDeepLockSwitch(policy.deepLockEnabled)
         // 0. Check scheduled activities (highest priority — bypasses downtime + limit)
         let (active, endsAt) = findActiveActivity(in: policy.activities ?? [])
         activeActivity = active
@@ -135,6 +224,7 @@ class PolicyEnforcer {
         if policy.downtimeEnabled && isInDowntime(start: policy.downtimeStart, end: policy.downtimeEnd) {
             lockScreen.show(reason: .downtime(until: policy.downtimeEnd))
             transitionToLocked()
+            deepLock.refresh()
             return
         }
 
@@ -162,6 +252,7 @@ class PolicyEnforcer {
                 lockScreen.show(reason: source == .deviceCap ? .deviceCapReached : .timeExpired)
                 previousRemaining = remaining
                 transitionToLocked()
+                deepLock.refresh()
                 return
             }
 

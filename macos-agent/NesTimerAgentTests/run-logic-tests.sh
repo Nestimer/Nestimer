@@ -41,6 +41,8 @@ SOURCES=(
     "$SERVICES_DIR/RemainingTime.swift"
     "$SERVICES_DIR/APIClient.swift"
     "$SERVICES_DIR/UsageTracker.swift"
+    "$SERVICES_DIR/DeepLockRules.swift"
+    "$SERVICES_DIR/DeepLock.swift"
     "$AGENT_VIEWS_DIR/LockScreenWindow.swift"
 )
 
@@ -88,6 +90,15 @@ func check(_ name: String, _ actual: Bool, _ expected: Bool) {
 func fail(_ name: String, _ message: String) {
     failures += 1
     FileHandle.standardError.write("FAIL: \(name) — \(message)\n".data(using: .utf8)!)
+}
+
+func check(_ name: String, _ actual: Set<Int32>, _ expected: Set<Int32>) {
+    if actual != expected {
+        failures += 1
+        FileHandle.standardError.write("FAIL: \(name) — expected \(expected.sorted()), got \(actual.sorted())\n".data(using: .utf8)!)
+    } else {
+        print("PASS: \(name)")
+    }
 }
 
 func checkNotEqual(_ name: String, _ actual: String, _ notExpected: String) {
@@ -278,6 +289,229 @@ do {
     // The server's answer to a request sent before midnight arrives after it.
     tracker.setUsedMinutes(104, forDate: "2026-11-18")
     check("testYesterdaysServerTotalIsNotAppliedToToday", tracker.snapshot().minutes, 0)
+}
+
+// MARK: - Deep lock: config flag
+
+do {
+    let legacy = """
+    {"downtime_enabled": false, "downtime_start": "22:00", "downtime_end": "08:00",
+     "screen_time_enabled": true, "screen_time_limit_minutes": 120, "used_minutes_today": 0}
+    """.data(using: .utf8)!
+    check("testLegacyConfigDefaultsDeepLockOn", try JSONDecoder().decode(ServerPolicy.self, from: legacy).deepLockEnabled, true)
+    let off = """
+    {"downtime_enabled": false, "downtime_start": "22:00", "downtime_end": "08:00",
+     "screen_time_enabled": true, "screen_time_limit_minutes": 120, "used_minutes_today": 0,
+     "deep_lock_enabled": false}
+    """.data(using: .utf8)!
+    check("testDeepLockOffDecodes", try JSONDecoder().decode(ServerPolicy.self, from: off).deepLockEnabled, false)
+} catch {
+    fail("testDeepLockConfig", "decode threw \(error)")
+}
+
+// MARK: - Deep lock: freeze targets
+
+func proc(_ pid: Int32, ppid: Int32 = 1, uid: UInt32 = 501, name: String = "x",
+          bundle: String? = nil, regular: Bool = false) -> ProcSnapshot {
+    ProcSnapshot(pid: pid, ppid: ppid, uid: uid, startTime: UInt64(pid) * 1000,
+                 executableName: name, bundleID: bundle, isRegularApp: regular)
+}
+
+check("testRegularAppAndChildrenFrozen",
+      DeepLockRules.freezeTargets([
+          proc(100, bundle: "net.minecraft.launcher", regular: true),
+          proc(101, ppid: 100, name: "java"),
+          proc(102, ppid: 101, name: "java-helper"),
+          proc(300, name: "unrelated-daemon"),
+      ], ownPID: 50, uid: 501),
+      [100, 101, 102])
+
+check("testProtectedAndOwnPidNeverFrozen",
+      DeepLockRules.freezeTargets([
+          proc(10, bundle: "com.apple.finder", regular: true),
+          proc(11, bundle: "com.apple.dock", regular: true),
+          proc(50, bundle: "com.nestimer.agent", regular: true),
+          proc(60, bundle: "com.google.Chrome", regular: true),
+          proc(61, ppid: 60, name: "Google Chrome Helper"),
+      ], ownPID: 50, uid: 501),
+      [60, 61])
+
+check("testOtherUidNeverFrozen",
+      DeepLockRules.freezeTargets([
+          proc(70, uid: 0, bundle: "com.example.rootapp", regular: true),
+          proc(71, ppid: 70, uid: 0, name: "child"),
+          proc(80, bundle: "com.example.game", regular: true),
+          proc(81, ppid: 80, uid: 0, name: "setuid-helper"),
+      ], ownPID: 50, uid: 501),
+      [80])
+
+check("testWebKitHelpersFrozen",
+      DeepLockRules.freezeTargets([
+          proc(90, name: "com.apple.WebKit.WebContent"),
+          proc(91, name: "com.apple.WebKit.GPU"),
+      ], ownPID: 50, uid: 501),
+      [90, 91])
+
+check("testAccessoryAppNotARoot",
+      DeepLockRules.freezeTargets([
+          proc(95, bundle: "com.example.menubar", regular: false),
+      ], ownPID: 50, uid: 501),
+      [])
+
+check("testTerminalShellBehindRootLoginFrozen",
+      DeepLockRules.freezeTargets([
+          proc(400, bundle: "com.apple.Terminal", regular: true),
+          proc(401, ppid: 400, uid: 0, name: "login"),
+          proc(402, ppid: 401, name: "zsh"),
+          proc(403, ppid: 402, name: "java"),
+      ], ownPID: 50, uid: 501),
+      [400, 402, 403])
+
+check("testOwnPidStopsTheWalk",
+      DeepLockRules.freezeTargets([
+          proc(410, bundle: "com.googlecode.iterm2", regular: true),
+          proc(50, ppid: 410, name: "NesTimerAgent"),
+          proc(411, ppid: 50, name: "agent-child"),
+      ], ownPID: 50, uid: 501),
+      [410])
+
+// MARK: - Deep lock: key filter (CGEventType raw values; NX flag masks)
+
+check("testTopRowDigitPasses", DeepLockRules.shouldPass(eventType: 10, keyCode: 18, flags: 0), true)
+check("testKeypadDigitPasses", DeepLockRules.shouldPass(eventType: 10, keyCode: 83, flags: 0x200000), true)
+check("testDeletePasses", DeepLockRules.shouldPass(eventType: 10, keyCode: 51, flags: 0), true)
+check("testKeyUpOfDigitPasses", DeepLockRules.shouldPass(eventType: 11, keyCode: 18, flags: 0), true)
+check("testFnDigitDropped", DeepLockRules.shouldPass(eventType: 10, keyCode: 18, flags: 0x800000), false)
+check("testShiftDigitDropped", DeepLockRules.shouldPass(eventType: 10, keyCode: 18, flags: 0x20000), false)
+check("testCmdSpaceDropped", DeepLockRules.shouldPass(eventType: 10, keyCode: 49, flags: 0x100000), false)
+check("testLetterDropped", DeepLockRules.shouldPass(eventType: 10, keyCode: 0, flags: 0), false)
+check("testF11Dropped", DeepLockRules.shouldPass(eventType: 10, keyCode: 103, flags: 0), false)
+check("testSystemDefinedDropped", DeepLockRules.shouldPass(eventType: 14, keyCode: 0, flags: 0), false)
+check("testSwipeDropped", DeepLockRules.shouldPass(eventType: 31, keyCode: 0, flags: 0), false)
+check("testPowerKeyPasses", DeepLockRules.shouldPass(eventType: 14, keyCode: 0, flags: 0, systemSubtype: 1), true)
+check("testMediaKeyDropped", DeepLockRules.shouldPass(eventType: 14, keyCode: 0, flags: 0, systemSubtype: 8), false)
+check("testFlagsChangedPasses", DeepLockRules.shouldPass(eventType: 12, keyCode: 56, flags: 0x20000), true)
+
+// MARK: - Deep lock engine
+
+final class DeepLockHarness {
+    var procs: [ProcSnapshot]
+    var stops: [Int32] = []
+    var conts: [Int32] = []
+    var hardening: [Bool] = []
+    let path = NSTemporaryDirectory() + "nestimer-frozen-\(UUID().uuidString).json"
+    lazy var lock = makeLock(dryRun: false)
+
+    init(_ procs: [ProcSnapshot]) { self.procs = procs }
+
+    func makeLock(dryRun: Bool) -> DeepLock {
+        DeepLock(snapshot: { [unowned self] in self.procs },
+                 signal: { [unowned self] pid, sig in
+                     if sig == SIGSTOP { self.stops.append(pid) } else if sig == SIGCONT { self.conts.append(pid) }
+                 },
+                 harden: { [unowned self] on in self.hardening.append(on) },
+                 ownPID: 50, uid: 501, storePath: path, dryRun: dryRun)
+    }
+
+    var storedPIDs: Set<Int32> {
+        guard let data = FileManager.default.contents(atPath: path),
+              let entries = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else { return [] }
+        return Set(entries.compactMap { ($0["pid"] as? NSNumber)?.int32Value })
+    }
+    var storeExists: Bool { FileManager.default.fileExists(atPath: path) }
+    func cleanup() { try? FileManager.default.removeItem(atPath: path) }
+}
+
+let gameProcs = [
+    proc(100, bundle: "net.minecraft.launcher", regular: true),
+    proc(101, ppid: 100, name: "java"),
+    proc(10, bundle: "com.apple.finder", regular: true),
+]
+
+do {
+    let h = DeepLockHarness(gameProcs); defer { h.cleanup() }
+    h.lock.engage()
+    check("testEngageFreezesTargetsAndWritesStore_stops", Set(h.stops), [100, 101])
+    check("testEngageFreezesTargetsAndWritesStore_store", h.storedPIDs, [100, 101])
+    check("testEngageFreezesTargetsAndWritesStore_harden", h.hardening == [true], true)
+    check("testEngageFreezesTargetsAndWritesStore_engaged", h.lock.isEngaged, true)
+}
+
+do {
+    let h = DeepLockHarness(gameProcs); defer { h.cleanup() }
+    h.lock.engage()
+    h.lock.disengage()
+    check("testDisengageResumesAndDeletesStore_conts", Set(h.conts), [100, 101])
+    check("testDisengageResumesAndDeletesStore_store", h.storeExists, false)
+    check("testDisengageResumesAndDeletesStore_harden", h.hardening == [true, false], true)
+    check("testDisengageResumesAndDeletesStore_engaged", h.lock.isEngaged, false)
+}
+
+do {
+    let h = DeepLockHarness(gameProcs); defer { h.cleanup() }
+    h.lock.engage()
+    h.procs.append(proc(200, bundle: "com.roblox.RobloxPlayer", regular: true))
+    h.stops.removeAll()
+    h.lock.refresh()
+    check("testRefreshFreezesNewTargets_stops", Set(h.stops), [200])
+    check("testRefreshFreezesNewTargets_store", h.storedPIDs, [100, 101, 200])
+}
+
+do {
+    let h = DeepLockHarness(gameProcs); defer { h.cleanup() }
+    h.lock.engage()
+    h.lock.setEnabled(false)
+    check("testDisableWhileEngagedResumesEverything_conts", Set(h.conts), [100, 101])
+    check("testDisableWhileEngagedResumesEverything_harden", h.hardening == [true, false], true)
+    check("testDisableWhileEngagedResumesEverything_store", h.storeExists, false)
+    h.stops.removeAll()
+    h.lock.refresh()
+    check("testDisabledRefreshFreezesNothing", Set(h.stops), [])
+    h.lock.setEnabled(true)
+    check("testReenableWhileEngagedFreezesAgain", Set(h.stops), [100, 101])
+    check("testReenableWhileEngagedHardensAgain", h.hardening == [true, false, true], true)
+}
+
+do {
+    let h = DeepLockHarness(gameProcs); defer { h.cleanup() }
+    h.lock.setEnabled(false)
+    h.lock.engage()
+    check("testEngageWhileDisabledDoesNothing_stops", Set(h.stops), [])
+    check("testEngageWhileDisabledDoesNothing_harden", h.hardening.isEmpty, true)
+}
+
+do {
+    let h = DeepLockHarness(gameProcs); defer { h.cleanup() }
+    h.lock.engage()
+    h.lock.powerOff()
+    check("testPowerOffResumesAndStopsRefreezing_conts", Set(h.conts), [100, 101])
+    check("testPowerOffKeepsHardening", h.hardening == [true], true)
+    h.stops.removeAll()
+    h.lock.refresh()
+    check("testPowerOffResumesAndStopsRefreezing_refresh", Set(h.stops), [])
+}
+
+do {
+    let h = DeepLockHarness([]); defer { h.cleanup() }
+    let stored = #"[{"pid":200,"start":7},{"pid":201,"start":8}]"#
+    FileManager.default.createFile(atPath: h.path, contents: stored.data(using: .utf8))
+    let now = [
+        ProcSnapshot(pid: 200, ppid: 1, uid: 501, startTime: 7, executableName: "a", bundleID: nil, isRegularApp: true),
+        ProcSnapshot(pid: 201, ppid: 1, uid: 501, startTime: 99, executableName: "b", bundleID: nil, isRegularApp: true),
+    ]
+    var resumed: [Int32] = []
+    DeepLock.recoverFromCrash(storePath: h.path, snapshot: now) { pid, sig in if sig == SIGCONT { resumed.append(pid) } }
+    check("testCrashFileResumesOnlyMatchingStartTimes", Set(resumed), [200])
+    check("testCrashFileRemovedAfterRecovery", h.storeExists, false)
+}
+
+do {
+    let h = DeepLockHarness(gameProcs); defer { h.cleanup() }
+    let dry = h.makeLock(dryRun: true)
+    dry.engage(); dry.refresh(); dry.disengage()
+    check("testDryRunSendsNothing_signals", h.stops.isEmpty && h.conts.isEmpty, true)
+    check("testDryRunSendsNothing_harden", h.hardening.isEmpty, true)
+    check("testDryRunSendsNothing_store", h.storeExists, false)
 }
 
 // MARK: - Report

@@ -57,6 +57,7 @@ class DeviceUpdate(BaseModel):
     child_name: Optional[str] = Field(None, min_length=1, max_length=100)
     child_id: Optional[str] = None
     daily_cap_minutes: Optional[int] = Field(default=None, ge=0, le=1440)
+    deep_lock_enabled: Optional[bool] = None
 
 
 class DeviceOut(BaseModel):
@@ -72,6 +73,7 @@ class DeviceOut(BaseModel):
     child_id: Optional[str] = None
     platform: str = "macos"
     daily_cap_minutes: Optional[int] = None
+    deep_lock_enabled: bool = True
 
     @field_serializer("last_seen", "created_at", "bonus_until")
     def _serialize_dt(self, dt: Optional[datetime]) -> Optional[str]:
@@ -203,6 +205,7 @@ class AgentConfig(BaseModel):
     device_cap_minutes: Optional[int] = None  # per-device ceiling; null = no ceiling
     activities: list["ActivityOut"] = Field(default_factory=list)
     bonus_until: Optional[datetime] = None  # parent-granted temporary unlock window
+    deep_lock_enabled: bool = True  # macOS: freeze apps + kiosk + key guard while locked
 
     @field_serializer("bonus_until")
     def _serialize_bonus_until(self, v: Optional[datetime]) -> Optional[str]:

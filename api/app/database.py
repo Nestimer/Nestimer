@@ -99,6 +99,7 @@ async def init_db():
         await _add_column_if_missing(conn, "devices", "child_id", "TEXT", dev_cols)
         await _add_column_if_missing(conn, "devices", "platform", "TEXT", dev_cols)
         await _add_column_if_missing(conn, "devices", "daily_cap_minutes", "INTEGER", dev_cols)
+        await _add_column_if_missing(conn, "devices", "deep_lock_enabled", "BOOLEAN NOT NULL DEFAULT TRUE", dev_cols)
         await _add_column_if_missing(conn, "policies", "child_id", "TEXT", pol_cols)
 
         act_cols = await _get_columns(conn, "activities")

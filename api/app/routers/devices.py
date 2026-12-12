@@ -184,6 +184,7 @@ async def create_device(
         child_id=device.child_id,
         platform=device.platform,
         daily_cap_minutes=device.daily_cap_minutes,
+        deep_lock_enabled=device.deep_lock_enabled,
     )
 
 
@@ -230,6 +231,7 @@ async def get_device(
         child_id=device.child_id,
         platform=device.platform,
         daily_cap_minutes=device.daily_cap_minutes,
+        deep_lock_enabled=device.deep_lock_enabled,
     )
 
 
@@ -395,6 +397,9 @@ async def update_device(
     if "daily_cap_minutes" in data.model_fields_set:
         device.daily_cap_minutes = data.daily_cap_minutes
 
+    if data.deep_lock_enabled is not None:
+        device.deep_lock_enabled = data.deep_lock_enabled
+
     await db.commit()
     await db.refresh(device)
     return DeviceOut(
@@ -410,6 +415,7 @@ async def update_device(
         child_id=device.child_id,
         platform=device.platform,
         daily_cap_minutes=device.daily_cap_minutes,
+        deep_lock_enabled=device.deep_lock_enabled,
     )
 
 
@@ -736,6 +742,7 @@ async def regenerate_secret(
         child_id=device.child_id,
         platform=device.platform,
         daily_cap_minutes=device.daily_cap_minutes,
+        deep_lock_enabled=device.deep_lock_enabled,
     )
 
 

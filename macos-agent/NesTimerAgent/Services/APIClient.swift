@@ -38,6 +38,9 @@ struct ServerPolicy: Codable {
     private let deviceUsedMinutesReported: Double?
     /// Per-device ceiling within the shared budget. Nil means no ceiling.
     let deviceCapMinutes: Int?
+    /// Parent kill switch for the deep lock (freeze all apps, kiosk, key guard). Absent on
+    /// older servers: treated as on.
+    let deepLockEnabled: Bool
 
     /// This device's own usage today; 0 when the server doesn't report it.
     var deviceUsedMinutes: Double { deviceUsedMinutesReported ?? 0 }
@@ -75,7 +78,8 @@ struct ServerPolicy: Codable {
         activities: [ScheduledActivity]? = nil,
         bonusUntil: String? = nil,
         deviceUsedMinutes: Double? = nil,
-        deviceCapMinutes: Int? = nil
+        deviceCapMinutes: Int? = nil,
+        deepLockEnabled: Bool = true
     ) {
         self.downtimeEnabled = downtimeEnabled
         self.downtimeStart = downtimeStart
@@ -87,6 +91,7 @@ struct ServerPolicy: Codable {
         self.bonusUntil = bonusUntil
         self.deviceUsedMinutesReported = deviceUsedMinutes
         self.deviceCapMinutes = deviceCapMinutes
+        self.deepLockEnabled = deepLockEnabled
     }
 
     enum CodingKeys: String, CodingKey {
@@ -100,6 +105,7 @@ struct ServerPolicy: Codable {
         case bonusUntil = "bonus_until"
         case deviceUsedMinutesReported = "device_used_minutes"
         case deviceCapMinutes = "device_cap_minutes"
+        case deepLockEnabled = "deep_lock_enabled"
     }
 
     /// Custom decoder: `deviceUsedMinutes`/`deviceCapMinutes` are optional on the wire
@@ -118,6 +124,7 @@ struct ServerPolicy: Codable {
         bonusUntil = try c.decodeIfPresent(String.self, forKey: .bonusUntil)
         deviceUsedMinutesReported = try c.decodeIfPresent(Double.self, forKey: .deviceUsedMinutesReported)
         deviceCapMinutes = try c.decodeIfPresent(Int.self, forKey: .deviceCapMinutes)
+        deepLockEnabled = try c.decodeIfPresent(Bool.self, forKey: .deepLockEnabled) ?? true
     }
 
     var bonusUntilDate: Date? {

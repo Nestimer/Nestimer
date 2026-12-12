@@ -318,3 +318,20 @@ async def test_agent_update_download_404_when_no_update(client):
     resp = await client.get("/api/v1/agent/update/download")
     assert resp.status_code == 404
     assert "No update available" in resp.json()["detail"]
+
+
+async def test_agent_config_carries_deep_lock(client):
+    token = await register_user(client)
+    device = await create_device(client, token)
+    agent_headers = {"Authorization": f"Bearer {device['api_token']}"}
+
+    config = (await client.get("/api/v1/agent/config", headers=agent_headers)).json()
+    assert config["deep_lock_enabled"] is True
+
+    await client.patch(
+        f"/api/v1/devices/{device['id']}",
+        json={"deep_lock_enabled": False},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    config = (await client.get("/api/v1/agent/config", headers=agent_headers)).json()
+    assert config["deep_lock_enabled"] is False

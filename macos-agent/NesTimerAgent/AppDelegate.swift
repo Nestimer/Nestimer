@@ -33,6 +33,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        handleSIGTERM()
         NSLog("[NesTimerAgent] Application starting...")
 
         // Load config
@@ -90,6 +91,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         // Start self-protection (skip in dev mode — allows normal quit)
         if !agentConfig.devMode {
             selfProtection.start()
+            // Deep lock's keyboard guard needs Accessibility; the parent grants it once.
+            KeyboardGuard.promptOnce()
         } else {
             NSLog("[NesTimerAgent] DEV: Self-protection DISABLED")
         }
@@ -132,6 +135,23 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         tickTimer?.invalidate()
         syncTimer?.invalidate()
+        policyEnforcer?.resumeAllForExit()
+    }
+
+    /// SIGTERM (the watchdog's `pkill` before an update) does not go through
+    /// applicationWillTerminate: catch it so frozen apps are resumed before exiting.
+    private var sigtermSource: DispatchSourceSignal?
+
+    private func handleSIGTERM() {
+        signal(SIGTERM, SIG_IGN)
+        let source = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
+        source.setEventHandler { [weak self] in
+            NSLog("[NesTimerAgent] SIGTERM received")
+            self?.policyEnforcer?.resumeAllForExit()
+            exit(0)
+        }
+        source.resume()
+        sigtermSource = source
     }
 
     // MARK: - Core loop

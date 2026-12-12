@@ -14,10 +14,31 @@ log() {
     echo "$(date '+%Y-%m-%d %H:%M:%S') [Watchdog] $1"
 }
 
+# Deep lock backstop: the agent SIGSTOPs the child's apps while locked and records them in
+# frozen-pids.json. If the agent is gone (killed, crashed, being updated) nothing would ever
+# resume them, so resume every recorded PID and drop the file. SIGCONT is a no-op for a
+# running process, so a reused PID is harmless.
+resume_frozen_apps() {
+    local store="$1"
+    [ -f "$store" ] || return 0
+    local pids
+    pids=$(grep -oE '"pid":[0-9]+' "$store" | cut -d: -f2)
+    for pid in $pids; do
+        kill -CONT "$pid" 2>/dev/null
+    done
+    rm -f "$store"
+    log "Resumed $(echo $pids | wc -w | tr -d ' ') processes left frozen by the agent"
+}
+
+frozen_store_for() {
+    echo "$(dscl . -read "/Users/$1" NFSHomeDirectory 2>/dev/null | awk '{print $2}')/Library/Application Support/NesTimerAgent/frozen-pids.json"
+}
+
 # --- 1. Ensure agent is running ---
 if ! pgrep -f "NesTimerAgent" > /dev/null 2>&1; then
     CONSOLE_USER=$(stat -f '%Su' /dev/console 2>/dev/null)
     if [ -n "$CONSOLE_USER" ] && [ "$CONSOLE_USER" != "root" ] && [ "$CONSOLE_USER" != "loginwindow" ]; then
+        resume_frozen_apps "$(frozen_store_for "$CONSOLE_USER")"
         CONSOLE_UID=$(id -u "$CONSOLE_USER" 2>/dev/null)
         if [ -n "$CONSOLE_UID" ] && [ -d "$APP_PATH" ]; then
             launchctl asuser "$CONSOLE_UID" open "$APP_PATH"
@@ -123,6 +144,7 @@ pkill -f '/Applications/NesTimerAgent.app' 2>/dev/null || true
 sleep 1
 pkill -9 -f '/Applications/NesTimerAgent.app' 2>/dev/null || true
 sleep 0.5
+resume_frozen_apps "$(frozen_store_for "$CONSOLE_USER")"
 
 # Replace
 rm -rf "$APP_PATH"

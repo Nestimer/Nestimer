@@ -68,6 +68,10 @@ jobs:
       - name: Agent logic tests
         run: bash macos-agent/NesTimerAgentTests/run-logic-tests.sh
 
+      # Watchdog backstop: apps the agent left frozen (deep lock) are resumed when it is gone.
+      - name: Watchdog resume test
+        run: bash macos-agent/NesTimerAgentTests/test-watchdog-resume.sh
+
       - name: Build Agent (Release)
         run: |
           xcodebuild -project macos-agent/NesTimerAgent.xcodeproj \

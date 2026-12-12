@@ -169,6 +169,12 @@ class StatusBarController {
             menu.addItem(noConfig)
         }
 
+        if !devMode && !KeyboardGuard.isTrusted {
+            let guardItem = NSMenuItem(title: "Keyboard guard: needs Accessibility permission", action: nil, keyEquivalent: "")
+            guardItem.isEnabled = false
+            menu.addItem(guardItem)
+        }
+
         menu.addItem(NSMenuItem.separator())
 
         // Version
