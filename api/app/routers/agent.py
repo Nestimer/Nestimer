@@ -173,6 +173,7 @@ async def get_config(
             device_used_minutes=device_used,
             device_cap_minutes=device.daily_cap_minutes,
             bonus_until=bonus_until,
+            deep_lock_enabled=device.deep_lock_enabled,
         )
 
     # The child's shared counter: the sum over every device they own (scoped to the same
@@ -245,6 +246,7 @@ async def get_config(
         device_cap_minutes=device.daily_cap_minutes,
         activities=activities,
         bonus_until=bonus_until,
+        deep_lock_enabled=device.deep_lock_enabled,
     )
 
 

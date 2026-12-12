@@ -3,6 +3,7 @@ from datetime import datetime, time, timezone
 
 from sqlalchemy import Column, String, Integer, Boolean, DateTime, Time, ForeignKey, Float, Text, UniqueConstraint, Index
 from sqlalchemy.orm import relationship
+from sqlalchemy.sql import expression
 
 from ..database import Base
 
@@ -46,6 +47,8 @@ class Device(Base):
     child_id = Column(String, ForeignKey("children.id"), nullable=True, index=True)
     platform = Column(String, nullable=False, default="macos")  # macos | android | ios
     daily_cap_minutes = Column(Integer, nullable=True)  # per-device ceiling; null = no ceiling
+    # macOS agent: freeze all apps + kiosk + keyboard guard while locked. Parent kill switch.
+    deep_lock_enabled = Column(Boolean, nullable=False, default=True, server_default=expression.true())
     name = Column(String, nullable=False)  # e.g. "Alex's MacBook"
     child_name = Column(String, nullable=False)
     api_token = Column(String, unique=True, nullable=False)  # agent auth token

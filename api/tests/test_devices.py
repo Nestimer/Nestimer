@@ -540,3 +540,35 @@ async def test_unknown_platform_rejected(client):
     resp = await client.post("/api/v1/devices", json={"name": "x", "child_name": "Alex", "platform": "windows"},
                              headers={"Authorization": f"Bearer {token}"})
     assert resp.status_code == 422
+
+
+async def test_deep_lock_defaults_to_enabled(client):
+    token = await register_user(client)
+    headers = {"Authorization": f"Bearer {token}"}
+    mac = await create_device(client, token, name="Mac")
+    assert mac["deep_lock_enabled"] is True
+    resp = await client.get(f"/api/v1/devices/{mac['id']}", headers=headers)
+    assert resp.json()["deep_lock_enabled"] is True
+
+
+async def test_deep_lock_can_be_turned_off_and_on(client):
+    token = await register_user(client)
+    headers = {"Authorization": f"Bearer {token}"}
+    mac = await create_device(client, token, name="Mac")
+
+    resp = await client.patch(f"/api/v1/devices/{mac['id']}", json={"deep_lock_enabled": False}, headers=headers)
+    assert resp.json()["deep_lock_enabled"] is False
+    resp = await client.get(f"/api/v1/devices/{mac['id']}", headers=headers)
+    assert resp.json()["deep_lock_enabled"] is False
+
+    resp = await client.patch(f"/api/v1/devices/{mac['id']}", json={"deep_lock_enabled": True}, headers=headers)
+    assert resp.json()["deep_lock_enabled"] is True
+
+
+async def test_unrelated_patch_keeps_deep_lock(client):
+    token = await register_user(client)
+    headers = {"Authorization": f"Bearer {token}"}
+    mac = await create_device(client, token, name="Mac")
+    await client.patch(f"/api/v1/devices/{mac['id']}", json={"deep_lock_enabled": False}, headers=headers)
+    resp = await client.patch(f"/api/v1/devices/{mac['id']}", json={"name": "Renamed"}, headers=headers)
+    assert resp.json()["deep_lock_enabled"] is False
