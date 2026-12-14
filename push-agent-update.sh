@@ -122,7 +122,22 @@ fi
 # Create the upload zip from the stapled app
 ZIPFILE="$TMPDIR/NesTimerAgent.zip"
 cd "$(dirname "$APP_PATH")"
-ditto -c -k --keepParent "NesTimerAgent.app" "$ZIPFILE"
+# --norsrc --noextattr: without them ditto stores extended attributes (e.g. macOS 27's
+# com.apple.provenance) as AppleDouble ._* entries inside the bundle. The watchdog
+# extracts with `unzip`, which writes them as real files, which breaks the code seal,
+# and macOS then refuses to launch the agent (agent 3.2, 2026-12-12).
+ditto -c -k --norsrc --noextattr --keepParent "NesTimerAgent.app" "$ZIPFILE"
+
+# Gate: extract the way the watchdog does (unzip) and verify the seal survives.
+VERIFY_DIR="$TMPDIR/verify"
+mkdir -p "$VERIFY_DIR"
+unzip -qo "$ZIPFILE" -d "$VERIFY_DIR"
+if find "$VERIFY_DIR" -name '._*' | grep -q . || \
+   ! codesign --verify --deep --strict "$VERIFY_DIR/NesTimerAgent.app" 2>&1; then
+    echo "ERROR: the upload zip does not extract to a validly signed app — aborting upload."
+    rm -rf "$TMPDIR"; exit 1
+fi
+echo "Upload zip extracts to a validly signed app"
 SHA256=$(shasum -a 256 "$ZIPFILE" | awk '{print $1}')
 
 echo "Zip:     $(du -h "$ZIPFILE" | awk '{print $1}')"
