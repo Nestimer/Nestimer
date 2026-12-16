@@ -312,9 +312,9 @@ do {
 // MARK: - Deep lock: freeze targets
 
 func proc(_ pid: Int32, ppid: Int32 = 1, uid: UInt32 = 501, name: String = "x",
-          bundle: String? = nil, regular: Bool = false) -> ProcSnapshot {
+          bundle: String? = nil, regular: Bool = false, keepRunning: Bool = false) -> ProcSnapshot {
     ProcSnapshot(pid: pid, ppid: ppid, uid: uid, startTime: UInt64(pid) * 1000,
-                 executableName: name, bundleID: bundle, isRegularApp: regular)
+                 executableName: name, bundleID: bundle, isRegularApp: regular, keepRunning: keepRunning)
 }
 
 check("testRegularAppAndChildrenFrozen",
@@ -374,6 +374,40 @@ check("testOwnPidStopsTheWalk",
           proc(411, ppid: 50, name: "agent-child"),
       ], ownPID: 50, uid: 501),
       [410])
+
+check("testRobloxKeepsRunning",
+      DeepLockRules.freezeTargets([
+          proc(500, bundle: "com.roblox.RobloxPlayer", regular: true, keepRunning: true),
+          proc(501, ppid: 500, name: "RobloxCrashHandler"),
+          proc(60, bundle: "com.google.Chrome", regular: true),
+      ], ownPID: 50, uid: 501),
+      [60])
+
+check("testSpoofedRobloxBundleIdStillFrozen",
+      DeepLockRules.freezeTargets([
+          proc(510, bundle: "com.roblox.RobloxPlayer", regular: true, keepRunning: false),
+          proc(511, ppid: 510, name: "helper"),
+      ], ownPID: 50, uid: 501),
+      [510, 511])
+
+check("testRobloxIsTheOnlyKeepRunningApp",
+      DeepLockRules.keepRunningBundleIDs == ["com.roblox.RobloxPlayer": "Roblox Corporation"], true)
+
+// MARK: - Deep lock: display sleep gate
+
+do {
+    var g = DisplaySleepGate(threshold: 120, repeatEvery: 300)
+    check("testDisplaySleepNotWhenUnlocked", g.shouldSleep(locked: false, idleSeconds: 600), false)
+    check("testDisplaySleepNotBeforeThreshold", g.shouldSleep(locked: true, idleSeconds: 119), false)
+    check("testDisplaySleepAtThreshold", g.shouldSleep(locked: true, idleSeconds: 120), true)
+    check("testDisplaySleepOncePerIdlePeriod", g.shouldSleep(locked: true, idleSeconds: 125), false)
+    check("testDisplaySleepRepeatsWhileStillIdle", g.shouldSleep(locked: true, idleSeconds: 420), true)
+    check("testDisplaySleepNoRepeatTooSoon", g.shouldSleep(locked: true, idleSeconds: 500), false)
+    check("testDisplaySleepResetOnInput", g.shouldSleep(locked: true, idleSeconds: 3), false)
+    check("testDisplaySleepAgainAfterInput", g.shouldSleep(locked: true, idleSeconds: 121), true)
+    _ = g.shouldSleep(locked: false, idleSeconds: 600)
+    check("testDisplaySleepResetOnUnlock", g.shouldSleep(locked: true, idleSeconds: 600), true)
+}
 
 // MARK: - Deep lock: key filter (CGEventType raw values; NX flag masks)
 
@@ -450,7 +484,7 @@ do {
 do {
     let h = DeepLockHarness(gameProcs); defer { h.cleanup() }
     h.lock.engage()
-    h.procs.append(proc(200, bundle: "com.roblox.RobloxPlayer", regular: true))
+    h.procs.append(proc(200, bundle: "com.mojang.minecraftlauncher", regular: true))
     h.stops.removeAll()
     h.lock.refresh()
     check("testRefreshFreezesNewTargets_stops", Set(h.stops), [200])

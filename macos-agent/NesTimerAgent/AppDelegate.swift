@@ -116,6 +116,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         //   Dev mode:            every 10s
         syncTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
             guard let self else { return }
+            self.policyEnforcer.sleepDisplayIfIdle()
             let elapsed = Date().timeIntervalSince(self.lastSyncTime)
             let interval = self.adaptiveSyncInterval()
             if elapsed >= interval {

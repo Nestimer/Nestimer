@@ -13,6 +13,9 @@ struct ProcSnapshot: Equatable {
     let bundleID: String?
     /// `NSRunningApplication.activationPolicy == .regular`: an app with a Dock icon and windows.
     let isRegularApp: Bool
+    /// In `DeepLockRules.keepRunningBundleIDs` AND its running code carries the vendor's
+    /// Developer ID signature (`KeepRunningVerifier`). A bundle ID alone is trivially spoofed.
+    var keepRunning: Bool = false
 }
 
 /// Pure decisions for the deep lock: which processes to freeze, which key events to let through.
@@ -28,6 +31,14 @@ enum DeepLockRules {
         "com.apple.WindowManager",
     ]
 
+    /// Apps the parent lets keep running behind the lock screen (not frozen, nor their
+    /// children), keyed by bundle ID → the Developer ID organization that must have signed
+    /// them. Kiosk mode, focus reclaim and the keyboard guard still keep the child out.
+    /// Roblox: the child AFK-farms and asked for the game not to stop while locked.
+    static let keepRunningBundleIDs: [String: String] = [
+        "com.roblox.RobloxPlayer": "Roblox Corporation",
+    ]
+
     /// Safari and other WebKit apps play video in launchd-spawned helpers that are not
     /// children of the app, so the tree walk alone would miss them.
     static let webKitHelperPrefix = "com.apple.WebKit."
@@ -39,6 +50,7 @@ enum DeepLockRules {
     static func freezeTargets(_ procs: [ProcSnapshot], ownPID: Int32, uid: UInt32) -> Set<Int32> {
         func blocked(_ p: ProcSnapshot) -> Bool {
             p.pid == ownPID || p.pid <= 1 ||
+                p.keepRunning ||
                 (p.bundleID.map { protectedBundleIDs.contains($0) } ?? false)
         }
 
@@ -91,5 +103,34 @@ enum DeepLockRules {
         default:
             return false
         }
+    }
+}
+
+/// Decides when to force the display to sleep while locked. Frozen apps (a paused video, a
+/// game) can keep holding a "don't sleep the display" power assertion, so the screen used to
+/// stay on behind the lock until the lid was closed. Fires once when HID idle time crosses
+/// `threshold`, then again every `repeatEvery` seconds of continued idle (in case something
+/// woke the display without input). Any input or an unlock re-arms it.
+struct DisplaySleepGate {
+    let threshold: Double
+    let repeatEvery: Double
+    private var lastFiredAtIdle: Double?
+
+    init(threshold: Double, repeatEvery: Double) {
+        self.threshold = threshold
+        self.repeatEvery = repeatEvery
+    }
+
+    mutating func shouldSleep(locked: Bool, idleSeconds: Double) -> Bool {
+        guard locked, idleSeconds >= threshold else {
+            lastFiredAtIdle = nil
+            return false
+        }
+        // Idle went down since the last fire: the user touched something and went idle again.
+        if let last = lastFiredAtIdle, idleSeconds >= last, idleSeconds - last < repeatEvery {
+            return false
+        }
+        lastFiredAtIdle = idleSeconds
+        return true
     }
 }
