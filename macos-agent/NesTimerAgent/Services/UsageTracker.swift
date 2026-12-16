@@ -177,33 +177,40 @@ class UsageTracker {
     // MARK: - Idle detection (HIDSystem)
 
     private func isUserIdle() -> Bool {
+        guard let idle = Self.hidIdleSeconds() else { return false }
+        return idle > maxIdleSeconds
+    }
+
+    /// Seconds since the last keyboard/mouse/trackpad input, from IOHIDSystem. Measured
+    /// below event taps, so input the deep lock's keyboard guard drops still resets it.
+    static func hidIdleSeconds() -> Double? {
         var iterator: io_iterator_t = 0
         let result = IOServiceGetMatchingServices(
             kIOMainPortDefault,
             IOServiceMatching("IOHIDSystem"),
             &iterator
         )
-        guard result == KERN_SUCCESS else { return false }
+        guard result == KERN_SUCCESS else { return nil }
         defer { IOObjectRelease(iterator) }
 
         let entry = IOIteratorNext(iterator)
-        guard entry != 0 else { return false }
+        guard entry != 0 else { return nil }
         defer { IOObjectRelease(entry) }
 
         var unmanagedDict: Unmanaged<CFMutableDictionary>?
         let kr = IORegistryEntryCreateCFProperties(entry, &unmanagedDict, kCFAllocatorDefault, 0)
         guard kr == KERN_SUCCESS,
               let dict = unmanagedDict?.takeRetainedValue() as? [String: Any] else {
-            return false
+            return nil
         }
 
         if let idleNano = dict["HIDIdleTime"] as? UInt64 {
-            return Double(idleNano) / 1_000_000_000.0 > maxIdleSeconds
+            return Double(idleNano) / 1_000_000_000.0
         }
         if let idleNumber = dict["HIDIdleTime"] as? NSNumber {
-            return idleNumber.doubleValue / 1_000_000_000.0 > maxIdleSeconds
+            return idleNumber.doubleValue / 1_000_000_000.0
         }
-        return false
+        return nil
     }
 
     // MARK: - Persistence

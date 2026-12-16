@@ -1,5 +1,6 @@
 import Foundation
 import AppKit
+import IOKit.pwr_mgt
 
 /// Core logic: decides whether to lock/unlock based on current policy and usage.
 class PolicyEnforcer {
@@ -11,6 +12,10 @@ class PolicyEnforcer {
     private var deepLock: DeepLock!
     private var powerOffObserver: NSObjectProtocol?
     private var launchObserver: NSObjectProtocol?
+    private var activateObserver: NSObjectProtocol?
+    /// Held while locked with a keep-running app (Roblox) open, so forcing the display to
+    /// sleep never lets the whole Mac idle-sleep and disconnect it. Lid close still sleeps.
+    private var systemSleepAssertion: IOPMAssertionID?
     private static let frozenStorePath: String = {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
         return base.appendingPathComponent("NesTimerAgent/frozen-pids.json").path
@@ -28,6 +33,8 @@ class PolicyEnforcer {
     private var temporaryUnlockUntil: Date?
     /// Parent-granted bonus window from the server. Refreshed on each evaluate().
     private var bonusUntil: Date?
+    /// Puts the display to sleep after 2 idle minutes behind the lock screen.
+    private var displaySleepGate = DisplaySleepGate(threshold: 120, repeatEvery: 300)
     /// Whether the lock screen is currently visible (used to drive fast sync).
     private(set) var isLocked: Bool = false
 
@@ -94,6 +101,15 @@ class PolicyEnforcer {
                 self.mediaController.reapplyFreeze()
             }
         }
+        // An app left running behind the lock (Roblox) can activate itself and take keyboard
+        // focus from the code field: take it straight back.
+        activateObserver = center.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] note in
+            guard let self, self.isLocked, !self.lockScreen.devMode,
+                  let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+                  app.processIdentifier != getpid() else { return }
+            NSLog("[NesTimerAgent] PolicyEnforcer: \(app.bundleIdentifier ?? "?") activated while locked, reclaiming focus")
+            self.lockScreen.refocus()
+        }
         // Catch apps opened while locked without waiting for the next evaluate().
         launchObserver = center.addObserver(forName: NSWorkspace.didLaunchApplicationNotification, object: nil, queue: .main) { [weak self] _ in
             guard let self, self.isLocked else { return }
@@ -112,6 +128,46 @@ class PolicyEnforcer {
         lockScreen.hide()
         transitionToUnlocked()
         NSLog("[NesTimerAgent] Temporary access granted for \(minutes) minutes (until \(temporaryUnlockUntil!))")
+    }
+
+    /// Called every few seconds: sleeps the display once the child has left the locked Mac
+    /// alone for a while. Frozen apps can hold display-sleep assertions, so macOS's own idle
+    /// timer would never fire. Any input wakes the display back onto the lock screen.
+    func sleepDisplayIfIdle() {
+        updateSystemSleepAssertion()
+        guard let idle = UsageTracker.hidIdleSeconds(),
+              displaySleepGate.shouldSleep(locked: isLocked, idleSeconds: idle) else { return }
+        if lockScreen.devMode {
+            NSLog("[NesTimerAgent] PolicyEnforcer(dry-run): would sleep display (idle \(Int(idle))s)")
+            return
+        }
+        NSLog("[NesTimerAgent] PolicyEnforcer: locked and idle \(Int(idle))s, sleeping display")
+        let task = Process()
+        task.executableURL = URL(fileURLWithPath: "/usr/bin/pmset")
+        task.arguments = ["displaysleepnow"]
+        do { try task.run() } catch {
+            NSLog("[NesTimerAgent] PolicyEnforcer: pmset displaysleepnow failed: \(error)")
+        }
+    }
+
+    private func updateSystemSleepAssertion() {
+        let keepAwake = isLocked && deepLock.enabled && NSWorkspace.shared.runningApplications.contains {
+            $0.bundleIdentifier.map { DeepLockRules.keepRunningBundleIDs[$0] != nil } ?? false
+        }
+        if keepAwake, systemSleepAssertion == nil {
+            var id = IOPMAssertionID(0)
+            let r = IOPMAssertionCreateWithName(kIOPMAssertionTypePreventUserIdleSystemSleep as CFString,
+                                                IOPMAssertionLevel(kIOPMAssertionLevelOn),
+                                                "NesTimer: keep an allowed app running behind the lock" as CFString, &id)
+            if r == kIOReturnSuccess {
+                systemSleepAssertion = id
+                NSLog("[NesTimerAgent] PolicyEnforcer: holding system awake for a keep-running app")
+            }
+        } else if !keepAwake, let id = systemSleepAssertion {
+            IOPMAssertionRelease(id)
+            systemSleepAssertion = nil
+            NSLog("[NesTimerAgent] PolicyEnforcer: released system-awake assertion")
+        }
     }
 
     // MARK: - Lock state transitions (media control)

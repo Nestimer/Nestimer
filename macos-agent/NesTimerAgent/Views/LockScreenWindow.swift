@@ -53,6 +53,18 @@ class LockScreenWindow {
         }
     }
 
+    /// Take focus back after another app activated itself behind the lock (an app the deep
+    /// lock leaves running, such as Roblox). Keystrokes must keep landing in the code field.
+    func refocus() {
+        guard isShowing, let mainWindow = windows.first else { return }
+        NSApp.activate(ignoringOtherApps: true)
+        mainWindow.makeKeyAndOrderFront(nil)
+        if let contentView = mainWindow.contentView,
+           let textField = findTextField(in: contentView) {
+            mainWindow.makeFirstResponder(textField)
+        }
+    }
+
     func show(reason: LockReason) {
         // If already showing same reason, check if screen count changed (monitor plug/unplug)
         if isShowing && currentReason == reason {
